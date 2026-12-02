@@ -19,6 +19,13 @@ namespace MCP_Browser.Tools
         public abstract string Name { get; }
         public abstract string Description { get; }
         public abstract ToolParamList Params { get; }
+
+        /// <summary>
+        /// When true (default), ToolDiscovery automatically exposes the optional
+        /// 'window' parameter so the caller can target a named browser window.
+        /// </summary>
+        public virtual bool SupportsWindowParam => true;
+
         public abstract ToolResult Execute(Newtonsoft.Json.Linq.JObject args);
     }
 }

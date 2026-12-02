@@ -62,97 +62,100 @@ namespace MCP_Browser.Tools
             int shotMaxWidth = args.Value<int?>("screenshot_max_width") ?? McpConfig.DefaultScreenshotMaxWidth;
             int shotQuality = args.Value<int?>("screenshot_quality") ?? McpConfig.BatchJpegQuality;
 
-            // Start from a clean diagnostic window so attached errors belong to this batch.
-            if (captureConsole || captureNetwork)
+            using (Host.LockCurrentWindow())
             {
-                try { Host.ClearLogs(); } catch { }
-            }
-
-            var images = new List<ToolResultImage>();
-            var steps = new JArray();
-            int failedAt = -1;
-            int stepsRun = 0;
-            bool aborted = false;
-
-            for (int i = 0; i < actionsArray.Count; i++)
-            {
-                int stepIndex = i + 1;
-                var actObj = actionsArray[i] as JObject;
-                string actionName = (actObj?.Value<string>("action") ?? "").ToLowerInvariant().Trim();
-
-                StepOutcome outcome;
-                if (actObj == null)
+                // Start from a clean diagnostic window so attached errors belong to this batch.
+                if (captureConsole || captureNetwork)
                 {
-                    actionName = "(invalid)";
-                    outcome = StepOutcome.Bad("INVALID_ACTION", "Action entry is not a JSON object.");
+                    try { Host.ClearLogs(); } catch { }
                 }
-                else if (string.IsNullOrEmpty(actionName))
+
+                var images = new List<ToolResultImage>();
+                var steps = new JArray();
+                int failedAt = -1;
+                int stepsRun = 0;
+                bool aborted = false;
+
+                for (int i = 0; i < actionsArray.Count; i++)
                 {
-                    actionName = "(missing)";
-                    outcome = StepOutcome.Bad("INVALID_ACTION", "Action object has no 'action' property.");
-                }
-                else
-                {
-                    try
+                    int stepIndex = i + 1;
+                    var actObj = actionsArray[i] as JObject;
+                    string actionName = (actObj?.Value<string>("action") ?? "").ToLowerInvariant().Trim();
+
+                    StepOutcome outcome;
+                    if (actObj == null)
                     {
-                        outcome = RunAction(actionName, actObj, stepIndex, autoScroll, shotMaxWidth, shotQuality, images);
+                        actionName = "(invalid)";
+                        outcome = StepOutcome.Bad("INVALID_ACTION", "Action entry is not a JSON object.");
                     }
-                    catch (Exception ex)
+                    else if (string.IsNullOrEmpty(actionName))
                     {
-                        outcome = StepOutcome.Bad("EXCEPTION", $"{ex.GetType().Name}: {ex.Message}");
+                        actionName = "(missing)";
+                        outcome = StepOutcome.Bad("INVALID_ACTION", "Action object has no 'action' property.");
                     }
-                }
-
-                stepsRun++;
-                steps.Add(StepJson(stepIndex, actionName, outcome.Ok ? "ok" : "error", outcome.Code, outcome.Detail));
-
-                if (!outcome.Ok)
-                {
-                    if (failedAt < 0) failedAt = stepIndex;
-                    if (!continueOnError)
+                    else
                     {
-                        aborted = true;
-                        for (int s = i + 1; s < actionsArray.Count; s++)
+                        try
                         {
-                            string skipped = (actionsArray[s] as JObject)?.Value<string>("action") ?? "(unknown)";
-                            steps.Add(StepJson(s + 1, skipped, "skipped", null, "Not run: batch aborted at step " + stepIndex + "."));
+                            outcome = RunAction(actionName, actObj, stepIndex, autoScroll, shotMaxWidth, shotQuality, images);
                         }
-                        break;
+                        catch (Exception ex)
+                        {
+                            outcome = StepOutcome.Bad("EXCEPTION", $"{ex.GetType().Name}: {ex.Message}");
+                        }
                     }
+
+                    stepsRun++;
+                    steps.Add(StepJson(stepIndex, actionName, outcome.Ok ? "ok" : "error", outcome.Code, outcome.Detail));
+
+                    if (!outcome.Ok)
+                    {
+                        if (failedAt < 0) failedAt = stepIndex;
+                        if (!continueOnError)
+                        {
+                            aborted = true;
+                            for (int s = i + 1; s < actionsArray.Count; s++)
+                            {
+                                string skipped = (actionsArray[s] as JObject)?.Value<string>("action") ?? "(unknown)";
+                                steps.Add(StepJson(s + 1, skipped, "skipped", null, "Not run: batch aborted at step " + stepIndex + "."));
+                            }
+                            break;
+                        }
+                    }
+
+                    // Let the page react before the next step. Nothing follows the last
+                    // step, so a trailing pause would only add latency.
+                    if (actionDelayMs > 0 && i < actionsArray.Count - 1)
+                        System.Threading.Thread.Sleep(actionDelayMs);
                 }
 
-                // Let the page react before the next step. Nothing follows the last
-                // step, so a trailing pause would only add latency.
-                if (actionDelayMs > 0 && i < actionsArray.Count - 1)
-                    System.Threading.Thread.Sleep(actionDelayMs);
+                bool ok = failedAt < 0;
+
+                var result = new JObject
+                {
+                    ["ok"] = ok,
+                    ["steps_total"] = actionsArray.Count,
+                    ["steps_run"] = stepsRun,
+                    ["failed_at"] = failedAt < 0 ? (JToken)JValue.CreateNull() : failedAt,
+                    ["aborted"] = aborted,
+                    ["action_delay_ms"] = actionDelayMs,
+                    ["images_attached"] = images.Count,
+                    ["steps"] = steps
+                };
+
+                AttachDiagnostics(result, captureConsole, captureNetwork);
+
+                if (!ok)
+                {
+                    result["hint"] = aborted
+                        ? $"Batch aborted at step {failedAt}; later steps did not run. Fix that step and re-issue the remainder."
+                        : $"Step {failedAt} failed but continue_on_error was set, so later steps ran against a possibly unexpected page state.";
+                }
+
+                // Always return the payload as bare JSON with the error flag carried in
+                // isError - ToolResult.Error would prefix the text and break parsing.
+                return ToolResult.WithImages(result.ToString(Formatting.Indented), images, !ok);
             }
-
-            bool ok = failedAt < 0;
-
-            var result = new JObject
-            {
-                ["ok"] = ok,
-                ["steps_total"] = actionsArray.Count,
-                ["steps_run"] = stepsRun,
-                ["failed_at"] = failedAt < 0 ? (JToken)JValue.CreateNull() : failedAt,
-                ["aborted"] = aborted,
-                ["action_delay_ms"] = actionDelayMs,
-                ["images_attached"] = images.Count,
-                ["steps"] = steps
-            };
-
-            AttachDiagnostics(result, captureConsole, captureNetwork);
-
-            if (!ok)
-            {
-                result["hint"] = aborted
-                    ? $"Batch aborted at step {failedAt}; later steps did not run. Fix that step and re-issue the remainder."
-                    : $"Step {failedAt} failed but continue_on_error was set, so later steps ran against a possibly unexpected page state.";
-            }
-
-            // Always return the payload as bare JSON with the error flag carried in
-            // isError — ToolResult.Error would prefix the text and break parsing.
-            return ToolResult.WithImages(result.ToString(Formatting.Indented), images, !ok);
         }
 
         private static JObject StepJson(int index, string action, string status, string code, string detail)

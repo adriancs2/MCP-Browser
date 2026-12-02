@@ -4,14 +4,22 @@ One browser window is shared across all calls; cookies, storage, and the
 current page persist between tool calls, so you can navigate, act, and observe
 across many steps in one session.
 
-The window and the user:
-- The window is not open at startup. It opens, comes to the front and takes
-  focus the first time you call any browser tool. You never need to open it.
-- The user can see it and may minimize or close it at any time. Tools keep
-  working while it is minimized; browser_screenshot restores it on its own.
-  If the user closed it, your next call reopens it with the same pages loaded
+The windows and the user:
+- No window is open at startup. Calling any browser tool without a 'window'
+  parameter targets the "default" window, opening it and bringing it to the front
+  on first use.
+- Multiple named windows: pass window="<name>" to any tool to work in an
+  independent browser window with its own tabs (auto-created on first use, sharing
+  the main cookies/logins by default).
+- For isolated cookies/storage (InPrivate), call browser_open_window(window="<name>",
+  private=true) first. Each private window gets its own isolated InPrivate profile.
+- Use browser_list_windows to see all open windows and browser_close_window to
+  close a window and discard its tabs when done.
+- The user can see windows and may minimize or close them at any time. Tools keep
+  working while minimized; browser_screenshot restores a window on its own.
+  If the user closes a window, the next call reopens it with the same pages loaded
   (cookies and logins are kept; unsaved form input and scroll position are not).
-- browser_show_window raises it for the user; browser_hide_window minimizes it.
+- browser_show_window raises a window for the user; browser_hide_window minimizes it.
 
 Typical workflow:
 1. browser_navigate to a URL (bare hosts and ports are fine: "example.com",

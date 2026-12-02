@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace MCP_Browser.Core
 {
@@ -115,7 +116,10 @@ namespace MCP_Browser.Core
                         HandleToolsList(request);
                         break;
                     case "tools/call":
-                        HandleToolCall(request);
+                        // Dispatch tool calls concurrently so requests targeting different
+                        // browser windows can run in parallel without blocking stdin.
+                        // Per-window serialization is enforced inside BrowserHost.
+                        Task.Run(() => HandleToolCallSafe(request, isNotification));
                         break;
                     case "ping":
                         if (!isNotification) SendResponse(request.Id, new { });
@@ -179,6 +183,20 @@ namespace MCP_Browser.Core
             SendResponse(request.Id, new ToolsListResult { Tools = definitions });
         }
 
+        private void HandleToolCallSafe(JsonRpcRequest request, bool isNotification)
+        {
+            try
+            {
+                HandleToolCall(request);
+            }
+            catch (Exception ex)
+            {
+                LogDebug($"Error handling tools/call: {ex.Message}");
+                if (!isNotification)
+                    SendError(request.Id, JsonRpcErrorCodes.InternalError, "Internal error", ex.Message);
+            }
+        }
+
         private void HandleToolCall(JsonRpcRequest request)
         {
             if (!_initialized)
@@ -201,11 +219,15 @@ namespace MCP_Browser.Core
             }
 
             JObject args = request.Params["arguments"] as JObject ?? new JObject();
+            string windowName = BrowserHost.NormalizeWindowName(args.Value<string>("window"));
 
             ToolResult toolResult;
             try
             {
-                toolResult = tool.Execute(args);
+                using (BrowserHost.UseWindow(windowName))
+                {
+                    toolResult = tool.Execute(args);
+                }
             }
             catch (ArgumentException ex)
             {
@@ -225,9 +247,8 @@ namespace MCP_Browser.Core
                 toolResult = ToolResult.Error("INTERNAL_ERROR", ex.Message);
             }
 
-            // Tell the agent about downloads that started or finished since its last call,
-            // whichever tool it used (a click, a batch, a navigation...).
-            var downloadNotes = MCP_Browser.Browser.DownloadTracker.TakeNotices();
+            // Tell the agent about downloads that started or finished in this window since its last call.
+            var downloadNotes = MCP_Browser.Browser.DownloadTracker.TakeNotices(windowName);
             if (downloadNotes.Count > 0)
             {
                 toolResult.ContentList.Add(new ToolContent

@@ -35,9 +35,14 @@ namespace MCP_Browser.Browser
         /// <summary>Parent for the tabs' WebView2 controls; its client size is the page viewport.</summary>
         public Panel Content => _content;
 
-        public BrowserForm()
+        public BrowserForm(string windowName = null, bool isPrivate = false, int cascadeIndex = 0)
         {
-            Text = AppInfo.WindowTitle;
+            if (string.IsNullOrEmpty(windowName) || string.Equals(windowName, BrowserHost.DefaultWindowName, StringComparison.OrdinalIgnoreCase))
+                Text = AppInfo.WindowTitle;
+            else
+                Text = isPrivate
+                    ? $"{AppInfo.WindowTitle} - [{windowName}] (Private)"
+                    : $"{AppInfo.WindowTitle} - [{windowName}]";
             Icon = AppInfo.Icon;
             ShowInTaskbar = true;
             StartPosition = FormStartPosition.Manual;
@@ -107,7 +112,7 @@ namespace MCP_Browser.Browser
             Controls.Add(_tabBar);
 
             SetViewportSize(McpConfig.WindowWidth, McpConfig.WindowHeight);
-            CenterOnWorkingArea();
+            CenterOnWorkingArea(cascadeIndex);
         }
 
         private static Button MakeButton(string text, string tip, ToolTip tips)
@@ -142,13 +147,16 @@ namespace MCP_Browser.Browser
             _tabBar.SetTabs(tabs, activeIndex);
         }
 
-        private void CenterOnWorkingArea()
+        private void CenterOnWorkingArea(int cascadeIndex = 0)
         {
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
             int w = Math.Min(Width, wa.Width);
             int h = Math.Min(Height, wa.Height);
             if (w != Width || h != Height) Size = new Size(w, h);
-            Location = new Point(wa.Left + (wa.Width - w) / 2, wa.Top + (wa.Height - h) / 2);
+            int offset = (cascadeIndex % 8) * 30;
+            int x = Math.Min(wa.Left + (wa.Width - w) / 2 + offset, wa.Right - w);
+            int y = Math.Min(wa.Top + (wa.Height - h) / 2 + offset, wa.Bottom - h);
+            Location = new Point(Math.Max(wa.Left, x), Math.Max(wa.Top, y));
         }
 
         /// <summary>Reflects the active tab in the toolbar.</summary>

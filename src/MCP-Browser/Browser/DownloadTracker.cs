@@ -65,20 +65,38 @@ namespace MCP_Browser.Browser
         private const int MaxRecords = 200;
         private static readonly object Sync = new object();
         private static readonly List<DownloadRecord> Records = new List<DownloadRecord>();
-        private static readonly List<string> Notices = new List<string>();
+        private static readonly Dictionary<string, List<string>> NoticesByWindow =
+            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         private static int _nextId = 1;
 
-        /// <summary>Wire a tab's WebView2 to the tracker. Call once per tab, on the UI thread.</summary>
-        internal static void Attach(CoreWebView2 core)
+        private static void AddNotice(string windowName, string message)
         {
-            core.DownloadStarting += OnDownloadStarting;
-            core.PermissionRequested += OnPermissionRequested;
+            string key = BrowserHost.NormalizeWindowName(windowName);
+            if (!NoticesByWindow.TryGetValue(key, out List<string> list))
+            {
+                list = new List<string>();
+                NoticesByWindow[key] = list;
+            }
+            list.Add(message);
+        }
+
+        /// <summary>Wire a tab's WebView2 to the tracker. Call once per tab, on the UI thread.</summary>
+        internal static void Attach(CoreWebView2 core, string windowName = null)
+        {
+            string win = BrowserHost.NormalizeWindowName(windowName);
+            core.DownloadStarting += (s, e) => OnDownloadStarting(win, e);
+            core.PermissionRequested += (s, e) => OnPermissionRequested(win, e);
+        }
+
+        private static string WindowTag(string windowName)
+        {
+            return BrowserHost.IsDefaultWindow(windowName) ? "" : $"[window={windowName}] ";
         }
 
         // Chromium lets a page start one download on its own; any further automatic
         // download needs the "multiple automatic downloads" permission, which WebView2
         // otherwise denies without a word. The agent asked for those files, so allow it.
-        private static void OnPermissionRequested(object sender, CoreWebView2PermissionRequestedEventArgs e)
+        private static void OnPermissionRequested(string windowName, CoreWebView2PermissionRequestedEventArgs e)
         {
             if (e.PermissionKind == CoreWebView2PermissionKind.MultipleAutomaticDownloads)
             {
@@ -88,11 +106,11 @@ namespace MCP_Browser.Browser
             // Anything else (camera, location, notifications...) keeps WebView2's default
             // handling, but the agent is told it happened.
             lock (Sync)
-                Notices.Add($"The page asked for the '{e.PermissionKind}' permission ({e.Uri}). " +
+                AddNotice(windowName, $"{WindowTag(windowName)}The page asked for the '{e.PermissionKind}' permission ({e.Uri}). " +
                             "It was not granted automatically; a person may need to answer it in the browser window.");
         }
 
-        private static void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs e)
+        private static void OnDownloadStarting(string windowName, CoreWebView2DownloadStartingEventArgs e)
         {
             CoreWebView2DownloadOperation op = e.DownloadOperation;
             var rec = new DownloadRecord
@@ -128,14 +146,14 @@ namespace MCP_Browser.Browser
                 rec.Id = _nextId++;
                 Records.Add(rec);
                 if (Records.Count > MaxRecords) Records.RemoveAt(0);
-                Notices.Add(rec.Describe());
+                AddNotice(windowName, WindowTag(windowName) + rec.Describe());
             }
 
             op.BytesReceivedChanged += (s, a) => { lock (Sync) rec.BytesReceived = op.BytesReceived; };
-            op.StateChanged += (s, a) => OnStateChanged(rec, op);
+            op.StateChanged += (s, a) => OnStateChanged(windowName, rec, op);
         }
 
-        private static void OnStateChanged(DownloadRecord rec, CoreWebView2DownloadOperation op)
+        private static void OnStateChanged(string windowName, DownloadRecord rec, CoreWebView2DownloadOperation op)
         {
             lock (Sync)
             {
@@ -153,18 +171,20 @@ namespace MCP_Browser.Browser
                 else return;
 
                 rec.FinishedUtc = DateTime.UtcNow;
-                Notices.Add(rec.Describe());
+                AddNotice(windowName, WindowTag(windowName) + rec.Describe());
                 Monitor.PulseAll(Sync);
             }
         }
 
-        /// <summary>Notes about downloads since the last call (empty when nothing happened).</summary>
-        public static List<string> TakeNotices()
+        /// <summary>Notes about downloads for the given window since the last call (empty when nothing happened).</summary>
+        public static List<string> TakeNotices(string windowName = null)
         {
+            string key = BrowserHost.NormalizeWindowName(windowName);
             lock (Sync)
             {
-                var list = new List<string>(Notices);
-                Notices.Clear();
+                if (!NoticesByWindow.TryGetValue(key, out List<string> list) || list.Count == 0)
+                    return new List<string>();
+                NoticesByWindow.Remove(key);
                 return list;
             }
         }

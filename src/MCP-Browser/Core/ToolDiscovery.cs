@@ -97,6 +97,16 @@ namespace MCP_Browser.Core
                         definition.InputSchema.Required.Add(param.Name);
                 }
 
+                if (tool is MCP_Browser.Tools.BrowserTool bt && bt.SupportsWindowParam &&
+                    !definition.InputSchema.Properties.ContainsKey("window"))
+                {
+                    definition.InputSchema.Properties["window"] = new McpPropertySchema
+                    {
+                        Type = "string",
+                        Description = "Target browser window name. Omit (or use 'default') for the main window. Pass a custom name to target/auto-create a separate window with its own tabs."
+                    };
+                }
+
                 if (definition.InputSchema.Required.Count == 0)
                     definition.InputSchema.Required = null;
 
