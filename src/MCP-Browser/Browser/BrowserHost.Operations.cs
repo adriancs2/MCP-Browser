@@ -291,6 +291,10 @@ namespace MCP_Browser.Browser
             {
                 if (fullPage)
                 {
+                    // 0. app-shell pages scroll an inner container, not the document: stitch that instead
+                    byte[] stitched = await CaptureInnerScrollerAsync(core);
+                    if (stitched != null) return stitched;
+
                     // 1. from the top, so fixed elements sit where they belong (once, at the top)
                     savedScroll = await core.ExecuteScriptAsync("(function(){var s=JSON.stringify({x:window.scrollX,y:window.scrollY});window.scrollTo(0,0);return s;})()");
 
@@ -660,8 +664,16 @@ namespace MCP_Browser.Browser
         /// </summary>
         public async Task<string> ClickBySelectorAsync(string selector, bool autoScroll = true, int waitEnabledMs = 1500)
         {
-            await PrepareSelectorClickAsync(selector, autoScroll, waitEnabledMs, performDomClick: true);
-            return $"Clicked element '{selector}'.";
+            JObject st = await PrepareSelectorClickAsync(selector, autoScroll, waitEnabledMs, performDomClick: true);
+            string msg = $"Clicked element '{selector}'.";
+            if (st["covered"]?.Value<bool>() ?? false)
+            {
+                string by = st["covering"]?.Value<string>();
+                msg += " Warning: the element is not visible to the user (clipped, off-screen or covered" +
+                       (string.IsNullOrEmpty(by) ? "" : " by <" + by + ">") +
+                       "), so the click went to a hidden element and may have had no effect - prefer browser_find_text / browser_click_text, which rank visible matches first.";
+            }
+            return msg;
         }
 
         private async Task<JObject> PrepareSelectorClickAsync(string selector, bool autoScroll, int waitEnabledMs, bool performDomClick)
@@ -682,7 +694,11 @@ namespace MCP_Browser.Browser
                 "if(isDisabled(el))return JSON.stringify({status:'DISABLED'});" +
                 scrollJs +
                 (performDomClick
-                    ? "el.click();return JSON.stringify({status:'OK'});"
+                    ? "var r0=el.getBoundingClientRect(),hx=r0.left+r0.width/2,hy=r0.top+r0.height/2;" +
+                      "var onScreen=r0.width>0&&r0.height>0&&hx>=0&&hy>=0&&hx<innerWidth&&hy<innerHeight;" +
+                      "var t0=onScreen?document.elementFromPoint(hx,hy):null;" +
+                      "var covered=!onScreen||!(t0&&(el===t0||el.contains(t0)||t0.contains(el)));" +
+                      "el.click();return JSON.stringify({status:'OK',covered:covered,covering:covered&&t0?(t0.tagName.toLowerCase()+' \"'+(t0.innerText||'').replace(/\\s+/g,' ').trim().slice(0,40)+'\"'):''});"
                     : "var r=el.getBoundingClientRect();" +
                       "var cx=Math.round(r.left+r.width/2),cy=Math.round(r.top+r.height/2);" +
                       "var topEl=(r.width>0&&r.height>0)?document.elementFromPoint(cx,cy):null;" +

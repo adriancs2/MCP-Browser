@@ -40,6 +40,14 @@ namespace MCP_Browser.Browser
             "dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]";
 
         /// <summary>
+        /// Non-ARIA floating surfaces that behave like dialogs: focus-trapped panels, CDK overlay panes,
+        /// side panels and open drawers. Only used when no real dialog is open.
+        /// </summary>
+        public const string PanelSel =
+            "focus-trap,[cdk-trap-focus],[cdktrapfocus],.cdk-overlay-pane,[class*=side-panel i],[class*=sidepanel i],[class*=side-sheet i]," +
+            "[class*=drawer i][class*=open i],[class*=offcanvas i].show";
+
+        /// <summary>
         /// Selectors for transient notices. Semantic ARIA first (role=alert/status, live regions),
         /// then the class-name conventions most UI kits use (toast, snackbar, notification, flash, alert, message).
         /// </summary>
@@ -52,13 +60,23 @@ namespace MCP_Browser.Browser
             "function norm(s){return (s||'').replace(/\\s+/g,' ').trim();}" +
             "function vis(e){if(!e||!e.getBoundingClientRect)return false;var r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;" +
             "var st=getComputedStyle(e);return st.visibility!=='hidden'&&st.display!=='none'&&parseFloat(st.opacity||'1')>0.05;}" +
+            "function floating(e){for(var p=e,k=0;p&&p!==document.body&&k<12;p=p.parentElement,k++){var ps=getComputedStyle(p).position;if(ps==='fixed'||ps==='sticky')return true;}return false;}" +
             "function topDialog(){var ds=Array.prototype.filter.call(document.querySelectorAll('" + DialogSel + "'),vis);" +
+            // no ARIA dialog: fall back to side panels / drawers / overlay panes that float over the page and hold controls
+            "if(!ds.length)ds=Array.prototype.filter.call(document.querySelectorAll('" + PanelSel + "'),function(p){" +
+            "if(!vis(p)||!floating(p))return false;var r=p.getBoundingClientRect();if(r.width<120||r.height<120)return false;" +
+            "return !!p.querySelector('input,textarea,select,button,[role=button],[role=checkbox],[role=radio]');});" +
             "if(!ds.length)return null;ds=ds.filter(function(d){return !ds.some(function(o){return o!==d&&o.contains(d);});});" +
             "ds.sort(function(a,b){var za=parseInt(getComputedStyle(a).zIndex)||0,zb=parseInt(getComputedStyle(b).zIndex)||0;" +
             "if(za!==zb)return za-zb;return (a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING)?-1:1;});return ds[ds.length-1];}" +
             "function dlgTitle(d){var t=d.getAttribute('aria-label');if(t)return norm(t);var lb=d.getAttribute('aria-labelledby');" +
             "if(lb){var el=document.getElementById(lb.split(' ')[0]);if(el)return norm(el.innerText);}" +
-            "var h=d.querySelector('h1,h2,h3,h4,[class*=title i],[class*=header i]');return h?norm(h.innerText).slice(0,120):'';}";
+            "var h=d.querySelector('h1,h2,h3,h4,[class*=title i],[class*=header i]');return h?norm(h.innerText).slice(0,120):'';}" +
+            // current field-error messages (text list); 'touchedFn' optionally limits to changed nodes
+            "function fieldErrors(touchedFn){var errs=[];document.querySelectorAll('[aria-invalid=true],[class*=error i]:not(input):not(textarea),[class*=invalid i]:not(input)').forEach(function(e){" +
+            "if(!vis(e)||(touchedFn&&!touchedFn(e)))return;var t=norm(e.innerText||e.getAttribute('aria-label')||'');if(e.matches('[aria-invalid=true]')){var d=e.getAttribute('aria-describedby');" +
+            "if(d){var de=document.getElementById(d.split(' ')[0]);if(de)t=norm(de.innerText);}if(!t)t='invalid field: '+(e.getAttribute('aria-label')||e.name||e.id||e.tagName.toLowerCase());}" +
+            "if(t&&t.length<=200&&errs.indexOf(t)<0)errs.push(t);});return errs;}";
 
         // ---- Post-action change observer --------------------------------------
 
@@ -74,6 +92,7 @@ namespace MCP_Browser.Browser
             "o.mo.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true," +
             "attributeFilter:['open','hidden','aria-hidden','class','style','aria-invalid','aria-expanded']});" +
             "document.querySelectorAll('" + DialogSel + "," + NoticeSel + "').forEach(function(e){if(vis(e))o.before.push({e:e,t:norm(e.innerText)});});" +
+            "o.errsBefore=fieldErrors(null);" +
             "return 'ok';})()";
 
         /// <summary>Returns {quietMs, resources, readyState} so the host can wait for the page to settle.</summary>
@@ -100,16 +119,19 @@ namespace MCP_Browser.Browser
             "document.querySelectorAll('" + NoticeSel + "').forEach(function(e){if(!vis(e)||e.closest('nav,header'))return;var b=wasBefore(e);" +
             "if(b&&b.t===norm(e.innerText))return;if(!b&&!touched(e))return;" +
             "var role=(e.getAttribute('role')||'').toLowerCase();addNote(e,role==='alert'?'alert':'notice');});" +
-            // fallback: newly added fixed/sticky overlays with short text (unlabelled toasts)
+            // fallback: text added/changed inside fixed/sticky surfaces (unlabelled toasts, status bars such as
+            // 'Change saved'). Report the smallest text-bearing box around the change, minus button/control
+            // labels, so a bottom bar reads 'Change saved' rather than 'Change saved Discard Save'.
+            "function ownText(el){if(el.matches('button,[role=button],a,mat-icon,.material-icons,[class*=icon i]'))return '';var c=el.cloneNode(true);c.querySelectorAll('button,[role=button],a,input,select,textarea,mat-icon,.material-icons,[class*=icon i]').forEach(function(x){x.remove();});return norm(c.textContent);}" +
             "for(var i=0;i<o.nodes.length&&notes.length<6;i++){var n=o.nodes[i];if(!n.isConnected||!vis(n))continue;" +
-            "var p=n,hop=0;while(p&&p!==document.body&&hop<6){var ps=getComputedStyle(p).position;if(ps==='fixed'||ps==='sticky')break;p=p.parentElement;hop++;}" +
-            "if(!p||p===document.body||hop>=6)continue;if(dlgs.some(function(x){return x.el.contains(p);}))continue;var tt=norm(p.innerText);" +
-            "if(tt&&tt.length<=200&&!p.closest('nav,header,[role=navigation]'))addNote(p,'overlay');}" +
-            // validation errors
-            "var errs=[];document.querySelectorAll('[aria-invalid=true],[class*=error i]:not(input):not(textarea),[class*=invalid i]:not(input)').forEach(function(e){" +
-            "if(!vis(e)||!touched(e))return;var t=norm(e.innerText||e.getAttribute('aria-label')||'');if(e.matches('[aria-invalid=true]')){var d=e.getAttribute('aria-describedby');" +
-            "if(d){var de=document.getElementById(d.split(' ')[0]);if(de)t=norm(de.innerText);}if(!t)t='invalid field: '+(e.getAttribute('aria-label')||e.name||e.id||e.tagName.toLowerCase());}" +
-            "if(t&&t.length<=200&&errs.indexOf(t)<0)errs.push(t);});" +
+            "var p=n,hop=0;while(p&&p!==document.body&&hop<25){var ps=getComputedStyle(p).position;if(ps==='fixed'||ps==='sticky')break;p=p.parentElement;hop++;}" +
+            "if(!p||p===document.body||hop>=25)continue;if(dlgs.some(function(x){return x.el.contains(p);}))continue;if(p.closest('nav,header,[role=navigation]'))continue;" +
+            "var box=n;while(box&&box!==p&&!norm(box.innerText))box=box.parentElement;if(!box)continue;" +
+            "var tt=ownText(box);while(!tt&&box!==p){box=box.parentElement;tt=ownText(box);}" +
+            "if(tt&&tt.length<=200&&!seen[tt]){seen[tt]=1;notes.push({kind:'status',text:tt.slice(0,240)});}}" +
+            // validation errors: only ones that are new since the action started, and none on a fresh page
+            // (required-field hints are often pre-flagged aria-invalid and would otherwise read as errors)
+            "var errs=[];if(!out.url_changed){var eb=o.errsBefore||[];errs=fieldErrors(touched).filter(function(t){return eb.indexOf(t)<0;});}" +
             "out.dialogs=dlgs.map(function(d){return {title:d.title,text:d.text,buttons:d.buttons,ref:d.ref};});out.notices=notes.slice(0,6);out.errors=errs.slice(0,6);" +
             "out.dom_changes=o.nodes.length;return JSON.stringify(out);})()";
 

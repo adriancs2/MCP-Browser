@@ -44,7 +44,27 @@ namespace MCP_Browser.Browser
     var r = e.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return false;
     var st = window.getComputedStyle(e);
-    return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
+    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') return false;
+    // clipped away by an overflow:hidden/auto ancestor, or inside a fully transparent ancestor
+    for (var p = e.parentElement, d = 0; p && p !== document.body && d < 30; p = p.parentElement, d++) {
+      var ps = window.getComputedStyle(p);
+      if (ps.opacity === '0') return false;
+      // only non-scrollable clipping hides content for good; auto/scroll containers can scroll it into view
+      if (/hidden|clip/.test(ps.overflowX + ' ' + ps.overflowY)) {
+        var pr = p.getBoundingClientRect();
+        if (pr.width <= 0 || pr.height <= 0) return false;
+        if (r.right <= pr.left || r.left >= pr.right || r.bottom <= pr.top || r.top >= pr.bottom) return false;
+      }
+    }
+    return true;
+  }
+  // True when something else is painted over the element's centre (only checkable on screen).
+  function occluded(e){
+    var r = e.getBoundingClientRect();
+    var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    if (cx < 0 || cy < 0 || cx >= window.innerWidth || cy >= window.innerHeight) return false;
+    var h = document.elementFromPoint(cx, cy);
+    return !!h && h !== e && !e.contains(h) && !h.contains(e);
   }
   " + AgentScripts.RefHelperJs + @"
   // Icon fonts (Material Icons/Symbols, Font Awesome...) render a ligature word like
@@ -148,6 +168,12 @@ namespace MCP_Browser.Browser
   var inner = hits.filter(function(e){
     return !hits.some(function(o){ return o !== e && e.contains(o); });
   });
+  // Unobstructed matches first (stable), so index 0 is the one a user would actually see.
+  var occ = inner.map(occluded);
+  inner = inner.map(function(e, i){ return { e: e, o: occ[i], i: i }; })
+               .sort(function(a, b){ return (a.o - b.o) || (a.i - b.i); });
+  occ = inner.map(function(x){ return x.o; });
+  inner = inner.map(function(x){ return x.e; });
   if (pick >= 0 && pick < inner.length && doScroll) {
     inner[pick].scrollIntoView({ block: 'center', inline: 'center' });
   }
@@ -165,6 +191,7 @@ namespace MCP_Browser.Browser
       in_viewport: r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth
     };
     if (viaFallback) o.via = 'clickable-ancestor';
+    if (occ[i]) o.occluded = true;
     return o;
   });
   return JSON.stringify(out);

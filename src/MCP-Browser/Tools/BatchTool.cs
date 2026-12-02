@@ -16,7 +16,8 @@ namespace MCP_Browser.Tools
 
         public override string Description =>
             "Execute a sequence of chained browser actions in a single call. Actions: navigate, back, forward, reload, click, " +
-            "click_text, click_at, type, get_text, wait, wait_for_selector, scroll, execute_js, screenshot, clear_cache, " +
+            "click_text, click_at, type, get_text, find_text, find_field, get_inputs, wait (ms or seconds), wait_for_selector, " +
+            "wait_for (selector/text/gone/idle), scroll, execute_js (awaits Promises unless await_promise=false), screenshot, clear_cache, " +
             "new_tab, switch_tab, close_tab. Elements can be targeted by CSS selector, by visible text (click_text), or — for " +
             "form fields — by visible label ('type' accepts 'label' instead of 'selector').\n" +
             "Execution STOPS at the first failed step by default (set continue_on_error=true only for genuinely independent " +
@@ -209,10 +210,64 @@ namespace MCP_Browser.Tools
             {
                 case "wait":
                     {
-                        int seconds = a.Value<int?>("seconds") ?? a.Value<int?>("duration_seconds") ?? 1;
-                        if (seconds <= 0) seconds = 1;
-                        System.Threading.Thread.Sleep(seconds * 1000);
-                        return StepOutcome.Good($"Waited {seconds} second(s).");
+                        // 'ms' wins; 'seconds' may be fractional. Capped at 60 s.
+                        double? ms = a.Value<double?>("ms") ?? a.Value<double?>("milliseconds");
+                        double? sec = a.Value<double?>("seconds") ?? a.Value<double?>("duration_seconds");
+                        int waitMs = ms.HasValue ? (int)ms.Value : sec.HasValue ? (int)(sec.Value * 1000) : 1000;
+                        if (waitMs < 0) waitMs = 0;
+                        if (waitMs > 60000) waitMs = 60000;
+                        System.Threading.Thread.Sleep(waitMs);
+                        return StepOutcome.Good($"Waited {waitMs} ms.");
+                    }
+
+                case "find_text":
+                    {
+                        string text = a.Value<string>("text");
+                        if (string.IsNullOrWhiteSpace(text))
+                            return StepOutcome.Bad("INVALID_PARAMS", "Missing 'text'.");
+                        bool exact = a.Value<bool?>("exact") ?? false;
+                        bool clickableOnly = a.Value<bool?>("clickable_only") ?? true;
+                        string json = Host.RunOnUi(() => Host.FindByTextAsync(text, exact, clickableOnly));
+                        return json == "[]"
+                            ? StepOutcome.Bad("NOT_FOUND", $"No visible element matched '{text}'.")
+                            : StepOutcome.Good(json);
+                    }
+
+                case "find_field":
+                    {
+                        string label = a.Value<string>("label");
+                        if (string.IsNullOrWhiteSpace(label))
+                            return StepOutcome.Bad("INVALID_PARAMS", "Missing 'label'.");
+                        bool exact = a.Value<bool?>("exact") ?? false;
+                        return StepOutcome.Good(Host.RunOnUi(() => Host.FindFieldByLabelAsync(label, exact)));
+                    }
+
+                case "get_inputs":
+                    {
+                        string container = a.Value<string>("container");
+                        bool includeHidden = a.Value<bool?>("include_hidden") ?? false;
+                        return StepOutcome.Good(Host.RunOnUi(() => Host.GetInputsAsync(container, includeHidden)));
+                    }
+
+                case "wait_for":
+                    {
+                        string selector = a.Value<string>("selector");
+                        string text = a.Value<string>("text");
+                        bool gone = a.Value<bool?>("gone") ?? false;
+                        bool idle = a.Value<bool?>("idle") ?? false;
+                        int timeoutMs = a.Value<int?>("timeout_ms") ?? 10000;
+                        if (idle && string.IsNullOrWhiteSpace(selector) && string.IsNullOrWhiteSpace(text))
+                        {
+                            int quietMs = a.Value<int?>("quiet_ms") ?? 500;
+                            long el = Host.RunOnUi(() => Host.WaitForIdleAsync(quietMs, timeoutMs));
+                            return el >= 0 ? StepOutcome.Good($"Page idle after {el} ms.") : StepOutcome.Bad("TIMEOUT", $"Page not idle within {timeoutMs} ms.");
+                        }
+                        if (string.IsNullOrWhiteSpace(selector) && string.IsNullOrWhiteSpace(text))
+                            return StepOutcome.Bad("INVALID_PARAMS", "Provide 'selector', 'text' or idle=true.");
+                        bool ok = Host.RunOnUi(() => Host.WaitForConditionAsync(selector, text, gone, timeoutMs));
+                        string what = (selector ?? "") + (string.IsNullOrEmpty(text) ? "" : $" text '{text}'");
+                        return ok ? StepOutcome.Good($"{what.Trim()} {(gone ? "gone" : "present")}.")
+                                  : StepOutcome.Bad("TIMEOUT", $"{what.Trim()} still {(gone ? "present" : "absent")} after {timeoutMs} ms.");
                     }
 
                 case "wait_for_selector":
@@ -382,7 +437,11 @@ namespace MCP_Browser.Tools
                         if (string.IsNullOrWhiteSpace(script))
                             return StepOutcome.Bad("INVALID_PARAMS", "Missing 'script'.");
 
-                        string res = Host.RunOnUi(() => Host.ExecuteScriptAsync(script));
+                        // Await Promises by default in batches (a Promise otherwise serialises as {}).
+                        bool awaitPromise = a.Value<bool?>("await_promise") ?? true;
+                        string res = awaitPromise
+                            ? CdpResult.Extract(Host.RunOnUi(() => Host.CdpEvaluateAsync(script, true)))
+                            : Host.RunOnUi(() => Host.ExecuteScriptAsync(script));
                         return StepOutcome.Good("Result = " + res);
                     }
 
