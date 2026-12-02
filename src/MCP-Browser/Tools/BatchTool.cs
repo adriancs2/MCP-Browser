@@ -286,7 +286,7 @@ namespace MCP_Browser.Tools
 
                 case "click":
                     {
-                        string selector = a.Value<string>("selector");
+                        string selector = a.Value<string>("selector") ?? AgentScripts.RefToSelector(a.Value<string>("ref"));
                         if (string.IsNullOrWhiteSpace(selector))
                             return StepOutcome.Bad("INVALID_PARAMS", "Missing 'selector'.");
 
@@ -350,7 +350,7 @@ namespace MCP_Browser.Tools
 
                 case "type":
                     {
-                        string selector = a.Value<string>("selector");
+                        string selector = a.Value<string>("selector") ?? AgentScripts.RefToSelector(a.Value<string>("ref"));
                         string label = a.Value<string>("label");
 
                         if (string.IsNullOrWhiteSpace(selector))
@@ -373,19 +373,17 @@ namespace MCP_Browser.Tools
                         string text = a.Value<string>("text") ?? "";
                         bool clear = a.Value<bool?>("clear") ?? true;
 
-                        string sel = JsonConvert.SerializeObject(selector);
-                        string val = JsonConvert.SerializeObject(text);
-                        string scrollJs = autoScroll ? "el.scrollIntoView({block:'center',inline:'center'});" : "";
-                        string js =
-                            "(function(){var el=document.querySelector(" + sel + ");if(!el)return 'NOTFOUND';" + scrollJs + "el.focus();" +
-                            "if(el.isContentEditable){if(" + (clear ? "true" : "false") + ")el.textContent='';el.textContent+=" + val + ";}" +
-                            "else{if(" + (clear ? "true" : "false") + ")el.value='';el.value=(el.value||'')+" + val + ";}" +
-                            "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));return 'OK';})()";
-
-                        string r = Host.RunOnUi(() => Host.ExecuteScriptAsync(js));
-                        return r == "\"NOTFOUND\""
-                            ? StepOutcome.Bad("NOT_FOUND", $"No element matched '{selector}'.")
-                            : StepOutcome.Good($"Typed into '{selector}'.");
+                        // Same path as browser_type: real key/insertText input, so React/Vue
+                        // controlled inputs (which ignore direct el.value writes) register it.
+                        string target = selector;
+                        try
+                        {
+                            return StepOutcome.Good(Host.RunOnUi(() => Host.TypeIntoAsync(target, text, clear)));
+                        }
+                        catch (ArgumentException ex)
+                        {
+                            return StepOutcome.Bad("NOT_FOUND", ex.Message);
+                        }
                     }
 
                 case "navigate":

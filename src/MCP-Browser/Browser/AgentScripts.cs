@@ -142,9 +142,13 @@ namespace MCP_Browser.Browser
         {
             string sel = JsonConvert.SerializeObject(selector ?? "");
             string txt = JsonConvert.SerializeObject((text ?? "").ToLowerInvariant());
+            // Text also matches the values of form fields (e.g. an uploaded file's name shown in an input).
             return "(function(){" + CommonJs + "var s=" + sel + ",t=" + txt + ",hit=false;" +
-                   "if(s){var els=document.querySelectorAll(s);for(var i=0;i<els.length;i++){if(!t||norm(els[i].innerText).toLowerCase().indexOf(t)>=0){if(vis(els[i])||!t){hit=true;break;}}}}" +
-                   "else if(t){hit=norm(document.body?document.body.innerText:'').toLowerCase().indexOf(t)>=0;}" +
+                   "function txtOf(e){var v=(e.value!==undefined&&e.value!==null&&typeof e.value==='string')?' '+e.value:'';" +
+                   "var inner='';if(e.querySelectorAll)e.querySelectorAll('input,textarea').forEach(function(f){if(vis(f)&&f.value)inner+=' '+f.value;});" +
+                   "return norm((e.innerText||'')+v+inner).toLowerCase();}" +
+                   "if(s){var els=document.querySelectorAll(s);for(var i=0;i<els.length;i++){if(!t||txtOf(els[i]).indexOf(t)>=0){if(vis(els[i])||!t){hit=true;break;}}}}" +
+                   "else if(t){hit=document.body?txtOf(document.body).indexOf(t)>=0:false;}" +
                    "return hit?'1':'0';})()";
         }
 

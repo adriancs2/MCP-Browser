@@ -93,9 +93,24 @@ namespace MCP_Browser.Browser
     })(e);
     return norm(out);
   }
+  // Accessible name from aria-labelledby, or from a tooltip element bound to the control
+  // (GitHub's <tool-tip for=id>, [role=tooltip][for]): icon-only buttons are often named this way,
+  // and the tooltip is hidden until hover, so read textContent rather than innerText.
+  function tipText(e){
+    var out = [];
+    var lb = e.getAttribute('aria-labelledby');
+    if (lb) lb.split(/\s+/).forEach(function(id){ var x = document.getElementById(id); if (x) out.push(norm(x.textContent)); });
+    if (e.id) {
+      try {
+        document.querySelectorAll('tool-tip[for=""' + CSS.escape(e.id) + '""],[role=tooltip][for=""' + CSS.escape(e.id) + '""]')
+          .forEach(function(x){ out.push(norm(x.textContent)); });
+      } catch (x) {}
+    }
+    return out.filter(function(s, i){ return s && out.indexOf(s) === i; }).join(' ');
+  }
   function labelOf(e){
     var t = textNoIcons(e) || norm(e.innerText || e.textContent);
-    if (!t) t = norm(e.getAttribute('aria-label') || e.getAttribute('title') || e.value || e.getAttribute('alt') || '');
+    if (!t) t = norm(e.getAttribute('aria-label') || tipText(e) || e.getAttribute('title') || e.value || e.getAttribute('alt') || '');
     return t;
   }
   function matchesText(e){
@@ -106,6 +121,7 @@ namespace MCP_Browser.Browser
       clean,
       raw,
       norm(e.getAttribute('aria-label')),
+      tipText(e),
       norm(e.getAttribute('title')),
       norm(e.value),
       norm(e.getAttribute('alt'))
