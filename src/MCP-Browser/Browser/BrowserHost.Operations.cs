@@ -2,7 +2,10 @@ using Microsoft.Web.WebView2.Core;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -341,16 +344,25 @@ namespace MCP_Browser.Browser
         }
 
         /// <summary>
-        /// Resizes the window so the page viewport is width x height. The window is
-        /// taken out of the minimized / maximized state if necessary. Windows caps a
-        /// window at roughly the desktop size, so the returned inner size is the
-        /// truth — it can be smaller than requested on a small screen.
+        /// Sets the virtual viewport dimensions via CDP Emulation.setDeviceMetricsOverride
+        /// (allowing exact resolutions even larger than the physical monitor) and sizes the
+        /// host window up to the monitor working area.
         /// </summary>
-        public async Task<string> SetViewportAsync(int width, int height)
+        public async Task<string> SetViewportAsync(int width, int height, double deviceScaleFactor = 1.0, bool mobile = false)
         {
             _form.SetViewportSize(width, height);
-            await Task.Delay(150);          // let the resize reach the page
-            return await _core.ExecuteScriptAsync("JSON.stringify({innerWidth:window.innerWidth,innerHeight:window.innerHeight})");
+            var metrics = new JObject
+            {
+                ["width"] = width,
+                ["height"] = height,
+                ["deviceScaleFactor"] = deviceScaleFactor,
+                ["mobile"] = mobile,
+                ["screenWidth"] = width,
+                ["screenHeight"] = height
+            };
+            await _core.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride", metrics.ToString(Formatting.None));
+            await Task.Delay(150);          // let the layout and paint settle
+            return await _core.ExecuteScriptAsync("JSON.stringify({innerWidth:window.innerWidth,innerHeight:window.innerHeight,devicePixelRatio:window.devicePixelRatio})");
         }
 
         public Task<double> SetZoomAsync(double scale)
@@ -366,7 +378,42 @@ namespace MCP_Browser.Browser
                 "JSON.stringify({innerWidth:window.innerWidth,innerHeight:window.innerHeight,devicePixelRatio:window.devicePixelRatio,scrollX:window.scrollX,scrollY:window.scrollY})");
         }
 
-        // ---- Forms / waiting -------------------------------------------------
+        // ---- Forms / uploads / waiting ---------------------------------------
+
+        private static readonly Dictionary<string, string> MimeTypesByExtension =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [".png"] = "image/png",
+                [".jpg"] = "image/jpeg",
+                [".jpeg"] = "image/jpeg",
+                [".webp"] = "image/webp",
+                [".gif"] = "image/gif",
+                [".svg"] = "image/svg+xml",
+                [".bmp"] = "image/bmp",
+                [".ico"] = "image/x-icon",
+                [".pdf"] = "application/pdf",
+                [".txt"] = "text/plain",
+                [".json"] = "application/json",
+                [".csv"] = "text/csv",
+                [".html"] = "text/html",
+                [".htm"] = "text/html",
+                [".xml"] = "application/xml",
+                [".zip"] = "application/zip",
+                [".apk"] = "application/vnd.android.package-archive",
+                [".aab"] = "application/octet-stream",
+                [".mp4"] = "video/mp4",
+                [".webm"] = "video/webm",
+                [".mp3"] = "audio/mpeg",
+                [".wav"] = "audio/wav"
+            };
+
+        private static string GetMimeType(string filePath)
+        {
+            string ext = Path.GetExtension(filePath);
+            if (!string.IsNullOrEmpty(ext) && MimeTypesByExtension.TryGetValue(ext, out string mime))
+                return mime;
+            return "application/octet-stream";
+        }
 
         public async Task<string> SetFileInputAsync(string selector, string filePath)
         {
@@ -377,7 +424,7 @@ namespace MCP_Browser.Browser
             string qJson = await _core.CallDevToolsProtocolMethodAsync("DOM.querySelector", query.ToString(Formatting.None));
             int nodeId = JObject.Parse(qJson)["nodeId"].Value<int>();
             if (nodeId == 0)
-                throw new ArgumentException($"No element matched selector '{selector}'.");
+                throw new ElementNotFoundException($"No element matched selector '{selector}'.");
 
             var setFiles = new JObject
             {
@@ -386,6 +433,156 @@ namespace MCP_Browser.Browser
             };
             await _core.CallDevToolsProtocolMethodAsync("DOM.setFileInputFiles", setFiles.ToString(Formatting.None));
             return $"Set file input '{selector}' to: {filePath}";
+        }
+
+        /// <summary>
+        /// Intercepts the native file chooser via CDP while clicking a trigger element
+        /// matched by CSS selector, then assigns filePath via DOM.setFileInputFiles.
+        /// </summary>
+        public async Task<string> UploadFileViaTriggerSelectorAsync(string triggerSelector, string filePath, int waitEnabledMs = 1500, int timeoutMs = 5000)
+        {
+            if (timeoutMs < 100) timeoutMs = 100;
+            JObject target = await PrepareSelectorClickAsync(triggerSelector, autoScroll: true, waitEnabledMs: waitEnabledMs, performDomClick: false);
+            bool canMouseClick = target["canMouseClick"]?.Value<bool>() ?? false;
+            double x = target["x"]?.Value<double>() ?? 0;
+            double y = target["y"]?.Value<double>() ?? 0;
+            string sel = JsonConvert.SerializeObject(triggerSelector);
+
+            await InterceptFileChooserAndSetFileAsync(
+                _core,
+                async () =>
+                {
+                    if (canMouseClick)
+                        await ClickAtAsync(x, y, "left", 1);
+                    else
+                        await CdpEvaluateAsync("(function(){var el=document.querySelector(" + sel + ");if(el){el.scrollIntoView({block:'center',inline:'center'});el.click();}})()", false);
+                },
+                $"selector '{triggerSelector}'",
+                filePath,
+                timeoutMs);
+
+            return $"Uploaded '{filePath}' by intercepting file chooser from trigger selector '{triggerSelector}'.";
+        }
+
+        /// <summary>
+        /// Intercepts the native file chooser via CDP while clicking a trigger element
+        /// matched by visible text, then assigns filePath via DOM.setFileInputFiles.
+        /// </summary>
+        public async Task<string> UploadFileViaTriggerTextAsync(string text, bool exact, int index, string filePath, int waitEnabledMs = 1500, int timeoutMs = 5000)
+        {
+            if (timeoutMs < 100) timeoutMs = 100;
+            JToken target = await ResolveTextTargetForClickAsync(text, exact, clickableOnly: true, index: index, waitEnabledMs: waitEnabledMs);
+            double x = target["x"].Value<double>();
+            double y = target["y"].Value<double>();
+
+            await InterceptFileChooserAndSetFileAsync(
+                _core,
+                () => ClickAtAsync(x, y, "left", 1),
+                $"text '{text}'",
+                filePath,
+                timeoutMs);
+
+            return $"Uploaded '{filePath}' by intercepting file chooser from <{target["tag"]}> \"{target["text"]}\" (selector: {target["selector"]}).";
+        }
+
+        private async Task InterceptFileChooserAndSetFileAsync(CoreWebView2 core, Func<Task> triggerClickAsync, string triggerDesc, string filePath, int timeoutMs)
+        {
+            await core.CallDevToolsProtocolMethodAsync("Page.enable", "{}");
+            var chooserTcs = new TaskCompletionSource<JObject>();
+            var receiver = core.GetDevToolsProtocolEventReceiver("Page.fileChooserOpened");
+
+            EventHandler<CoreWebView2DevToolsProtocolEventReceivedEventArgs> handler = (s, e) =>
+            {
+                try { chooserTcs.TrySetResult(JObject.Parse(e.ParameterObjectAsJson)); }
+                catch (Exception ex) { chooserTcs.TrySetException(ex); }
+            };
+
+            receiver.DevToolsProtocolEventReceived += handler;
+            bool interceptEnabled = false;
+            try
+            {
+                await core.CallDevToolsProtocolMethodAsync("Page.setInterceptFileChooserDialog", "{\"enabled\":true}");
+                interceptEnabled = true;
+
+                await triggerClickAsync();
+
+                if (await Task.WhenAny(chooserTcs.Task, Task.Delay(timeoutMs)) != chooserTcs.Task)
+                    throw new TimeoutException($"Clicking trigger {triggerDesc} did not open a file chooser dialog within {timeoutMs} ms.");
+
+                JObject ev = await chooserTcs.Task;
+                int backendNodeId = ev["backendNodeId"]?.Value<int>() ?? 0;
+                if (backendNodeId <= 0)
+                    throw new InvalidOperationException($"File chooser opened for {triggerDesc}, but CDP did not provide a backendNodeId.");
+
+                var setFiles = new JObject
+                {
+                    ["files"] = new JArray { filePath },
+                    ["backendNodeId"] = backendNodeId
+                };
+                await core.CallDevToolsProtocolMethodAsync("DOM.setFileInputFiles", setFiles.ToString(Formatting.None));
+            }
+            finally
+            {
+                try { receiver.DevToolsProtocolEventReceived -= handler; } catch { }
+                if (interceptEnabled)
+                {
+                    try { await core.CallDevToolsProtocolMethodAsync("Page.setInterceptFileChooserDialog", "{\"enabled\":false}"); }
+                    catch { }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Dispatches synthetic dragenter, dragover, and drop DragEvents with a
+        /// DataTransfer File built from the local file onto a dropzone element.
+        /// </summary>
+        public async Task<string> DropFileOnElementAsync(string dropSelector, string filePath)
+        {
+            var info = new FileInfo(filePath);
+            if (info.Length > 100L * 1024 * 1024)
+                throw new ArgumentException("File exceeds 100 MB limit for synthetic DataTransfer drag-and-drop; use 'selector', 'trigger_selector', or 'trigger_text' instead.");
+
+            byte[] bytes = File.ReadAllBytes(filePath);
+            string base64 = Convert.ToBase64String(bytes);
+            string fileName = Path.GetFileName(filePath);
+            string mimeType = GetMimeType(filePath);
+            long lastModifiedMs = new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+
+            string sel = JsonConvert.SerializeObject(dropSelector);
+            string b64Js = JsonConvert.SerializeObject(base64);
+            string nameJs = JsonConvert.SerializeObject(fileName);
+            string mimeJs = JsonConvert.SerializeObject(mimeType);
+
+            string js =
+                "(function(){" +
+                "var el=document.querySelector(" + sel + ");" +
+                "if(!el)return 'NOTFOUND';" +
+                "el.scrollIntoView({block:'center',inline:'center'});" +
+                "var bin=atob(" + b64Js + ");" +
+                "var len=bin.length;" +
+                "var arr=new Uint8Array(len);" +
+                "for(var i=0;i<len;i++)arr[i]=bin.charCodeAt(i);" +
+                "var file=new File([arr]," + nameJs + ",{type:" + mimeJs + ",lastModified:" + lastModifiedMs.ToString(CultureInfo.InvariantCulture) + "});" +
+                "var dt=new DataTransfer();" +
+                "dt.items.add(file);" +
+                "var r=el.getBoundingClientRect();" +
+                "var cx=Math.round(r.left+r.width/2);" +
+                "var cy=Math.round(r.top+r.height/2);" +
+                "var types=['dragenter','dragover','drop'];" +
+                "for(var k=0;k<types.length;k++){" +
+                "var ev=new DragEvent(types[k],{bubbles:true,cancelable:true,dataTransfer:dt,clientX:cx,clientY:cy});" +
+                "el.dispatchEvent(ev);" +
+                "}" +
+                "return 'OK';" +
+                "})()";
+
+            string res = await _core.ExecuteScriptAsync(js);
+            if (res == "\"NOTFOUND\"")
+                throw new ElementNotFoundException($"No element matched drop_selector '{dropSelector}'.");
+            if (res != "\"OK\"")
+                throw new InvalidOperationException($"Drop failed on '{dropSelector}': {res}");
+
+            return $"Dropped '{fileName}' ({mimeType}, {bytes.Length} bytes) onto '{dropSelector}'.";
         }
 
         public async Task<bool> WaitForSelectorAsync(string selector, int timeoutMs)
@@ -458,12 +655,99 @@ namespace MCP_Browser.Browser
         }
 
         /// <summary>
-        /// Clicks the element whose visible text matches. Ambiguity is an error rather
-        /// than a guess: if several elements match and no index is given, the candidate
-        /// list is returned so the caller can disambiguate in one follow-up call.
+        /// Clicks an element matched by CSS selector, waiting up to waitEnabledMs if
+        /// the element is currently disabled (disabled or aria-disabled="true").
         /// </summary>
-        public async Task<string> ClickByTextAsync(string text, bool exact, bool clickableOnly, int index, string button, int clickCount)
+        public async Task<string> ClickBySelectorAsync(string selector, bool autoScroll = true, int waitEnabledMs = 1500)
         {
+            await PrepareSelectorClickAsync(selector, autoScroll, waitEnabledMs, performDomClick: true);
+            return $"Clicked element '{selector}'.";
+        }
+
+        private async Task<JObject> PrepareSelectorClickAsync(string selector, bool autoScroll, int waitEnabledMs, bool performDomClick)
+        {
+            if (waitEnabledMs < 0) waitEnabledMs = 0;
+            string sel = JsonConvert.SerializeObject(selector);
+            string scrollJs = autoScroll ? "el.scrollIntoView({block:'center',inline:'center'});" : "";
+
+            string js =
+                "(function(){" +
+                PageScripts.DisabledHelperJs + AgentScripts.RefHelperJs +
+                "var all;try{all=document.querySelectorAll(" + sel + ");}catch(x){return JSON.stringify({status:'BADSEL',msg:String(x)});}" +
+                "if(all.length>1){var vis=Array.prototype.filter.call(all,function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;});" +
+                "if(vis.length!==1)return JSON.stringify({status:'MULTIPLE',count:all.length,samples:(vis.length?vis:Array.prototype.slice.call(all)).slice(0,6).map(function(e){" +
+                "return {ref:mcpRef(e),tag:e.tagName.toLowerCase(),text:(e.innerText||e.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim().slice(0,60)};})});}" +
+                "var el=all.length>1?Array.prototype.filter.call(all,function(e){var r=e.getBoundingClientRect();return r.width>0&&r.height>0;})[0]:all[0];" +
+                "if(!el)return JSON.stringify({status:'NOTFOUND'});" +
+                "if(isDisabled(el))return JSON.stringify({status:'DISABLED'});" +
+                scrollJs +
+                (performDomClick
+                    ? "el.click();return JSON.stringify({status:'OK'});"
+                    : "var r=el.getBoundingClientRect();" +
+                      "var cx=Math.round(r.left+r.width/2),cy=Math.round(r.top+r.height/2);" +
+                      "var topEl=(r.width>0&&r.height>0)?document.elementFromPoint(cx,cy):null;" +
+                      "var canMouse=!!(topEl&&(el===topEl||el.contains(topEl)||topEl.contains(el)));" +
+                      "return JSON.stringify({status:'READY',canMouseClick:canMouse,x:cx,y:cy});") +
+                "})()";
+
+            var sw = Stopwatch.StartNew();
+            bool everFound = false;
+
+            while (true)
+            {
+                string raw = await _core.ExecuteScriptAsync(js);
+                string decoded = PageScripts.DecodeJsString(raw);
+                JObject state;
+                try { state = JObject.Parse(decoded); }
+                catch { throw new InvalidOperationException($"Unexpected click script result for '{selector}': {raw}"); }
+
+                string status = state["status"]?.Value<string>();
+                if (status == "OK" || status == "READY")
+                    return state;
+
+                if (status == "BADSEL")
+                    throw new ArgumentException($"Invalid CSS selector '{selector}': {state["msg"]}");
+
+                if (status == "MULTIPLE")
+                {
+                    var samples = state["samples"] as JArray ?? new JArray();
+                    string list = string.Join("\n", samples.Select(s => $"  {s["ref"]}: <{s["tag"]}> \"{s["text"]}\""));
+                    throw new AmbiguousElementException(
+                        $"Selector '{selector}' matched {state["count"]} elements, so clicking it would be a guess. " +
+                        $"Use a more specific selector, or pass one of these refs as 'ref':\n{list}");
+                }
+
+                if (status == "NOTFOUND")
+                {
+                    if (!everFound || sw.ElapsedMilliseconds >= waitEnabledMs)
+                        throw new ElementNotFoundException($"No element matched selector '{selector}'.");
+                }
+                else if (status == "DISABLED")
+                {
+                    everFound = true;
+                    long elapsed = sw.ElapsedMilliseconds;
+                    if (elapsed >= waitEnabledMs)
+                        throw new ElementDisabledException(
+                            waitEnabledMs > 0
+                                ? $"Element '{selector}' is disabled (still disabled after waiting {waitEnabledMs} ms)."
+                                : $"Element '{selector}' is disabled.");
+                }
+                else
+                {
+                    throw new InvalidOperationException($"Unexpected click status '{status}' for '{selector}'.");
+                }
+
+                long rem = waitEnabledMs - sw.ElapsedMilliseconds;
+                if (rem <= 0)
+                    continue;
+                await Task.Delay((int)Math.Min(100, rem));
+            }
+        }
+
+        private async Task<JToken> ResolveTextTargetForClickAsync(string text, bool exact, bool clickableOnly, int index, int waitEnabledMs)
+        {
+            if (waitEnabledMs < 0) waitEnabledMs = 0;
+
             string listJson = await FindByTextAsync(text, exact, clickableOnly);
             JArray hits;
             try { hits = JArray.Parse(listJson); }
@@ -484,7 +768,36 @@ namespace MCP_Browser.Browser
             if (pick >= hits.Count)
                 throw new ArgumentException($"index {pick} is out of range; {hits.Count} element(s) matched '{text}'.");
 
-            // Scroll the chosen element into view, then re-read its coordinates.
+            var sw = Stopwatch.StartNew();
+            JToken candidate = hits[pick];
+
+            while (candidate["disabled"]?.Value<bool>() ?? false)
+            {
+                long elapsed = sw.ElapsedMilliseconds;
+                if (elapsed >= waitEnabledMs)
+                {
+                    string desc = $"<{candidate["tag"]}> \"{candidate["text"]}\" (selector: {candidate["selector"]})";
+                    throw new ElementDisabledException(
+                        waitEnabledMs > 0
+                            ? $"Element {desc} is disabled (still disabled after waiting {waitEnabledMs} ms)."
+                            : $"Element {desc} is disabled.");
+                }
+
+                await Task.Delay((int)Math.Min(100, waitEnabledMs - elapsed));
+
+                string pollRaw = await _core.ExecuteScriptAsync(PageScripts.BuildFindByTextJs(text, exact, clickableOnly, false, pick));
+                JArray pollArr = JArray.Parse(PageScripts.DecodeJsString(pollRaw));
+                if (pick < pollArr.Count)
+                {
+                    candidate = pollArr[pick];
+                }
+                else if (sw.ElapsedMilliseconds >= waitEnabledMs)
+                {
+                    throw new InvalidOperationException("The matched element disappeared before it could be clicked.");
+                }
+            }
+
+            // Scroll the chosen element into view, then re-read its coordinates and disabled state.
             string scrollJs = PageScripts.BuildFindByTextJs(text, exact, clickableOnly, true, pick);
             string afterRaw = await _core.ExecuteScriptAsync(scrollJs);
             var after = JArray.Parse(PageScripts.DecodeJsString(afterRaw));
@@ -492,6 +805,24 @@ namespace MCP_Browser.Browser
                 throw new InvalidOperationException("The matched element disappeared before it could be clicked.");
 
             var target = after[pick];
+            if (target["disabled"]?.Value<bool>() ?? false)
+            {
+                string desc = $"<{target["tag"]}> \"{target["text"]}\" (selector: {target["selector"]})";
+                throw new ElementDisabledException($"Element {desc} became disabled before it could be clicked.");
+            }
+
+            return target;
+        }
+
+        /// <summary>
+        /// Clicks the element whose visible text matches. Ambiguity is an error rather
+        /// than a guess: if several elements match and no index is given, the candidate
+        /// list is returned so the caller can disambiguate in one follow-up call.
+        /// Waits up to waitEnabledMs if the matched element is disabled before failing.
+        /// </summary>
+        public async Task<string> ClickByTextAsync(string text, bool exact, bool clickableOnly, int index, string button, int clickCount, int waitEnabledMs = 1500)
+        {
+            var target = await ResolveTextTargetForClickAsync(text, exact, clickableOnly, index, waitEnabledMs);
             double x = target["x"].Value<double>();
             double y = target["y"].Value<double>();
 

@@ -1,4 +1,4 @@
-﻿using MCP_Browser.Browser;
+using MCP_Browser.Browser;
 using MCP_Browser.Core;
 using Newtonsoft.Json.Linq;
 using System;
@@ -107,12 +107,15 @@ namespace MCP_Browser.Tools
 
         public override string Name => "browser_set_viewport";
         public override string Description =>
-            "Set the browser viewport (resolution) in CSS pixels. Affects subsequent screenshots and page layout. " +
-            "Smaller viewports produce smaller screenshots and cost fewer tokens.";
+            "Set the virtual browser viewport (resolution) in CSS pixels via CDP Emulation.setDeviceMetricsOverride. " +
+            "Supports exact resolutions (e.g. 1080x1920 or 1024x1024) even when they exceed physical monitor height. " +
+            "Affects subsequent screenshots and page layout.";
 
         public override ToolParamList Params => new ToolParamList()
             .Int("width", "Viewport width in pixels.", required: true)
-            .Int("height", "Viewport height in pixels.", required: true);
+            .Int("height", "Viewport height in pixels.", required: true)
+            .Number("device_scale_factor", "Device pixel ratio override (0 = keep default, 1 = 1:1 CSS pixels). Default: 1.", defaultValue: 1)
+            .Bool("mobile", "Emulate mobile viewport metrics. Default: false.", defaultValue: false);
 
         public override ToolResult Execute(JObject args)
         {
@@ -121,7 +124,13 @@ namespace MCP_Browser.Tools
             if (w < 100 || h < 100 || w > 8000 || h > 8000)
                 return ToolResult.Error("INVALID_PARAMS", "width/height must be between 100 and 8000.");
 
-            string inner = Host.RunOnUi(() => Host.SetViewportAsync(w, h));
+            double dpr = args.Value<double?>("device_scale_factor") ?? 1.0;
+            if (dpr < 0 || dpr > 5.0)
+                return ToolResult.Error("INVALID_PARAMS", "device_scale_factor must be between 0 and 5.0.");
+
+            bool mobile = args.Value<bool?>("mobile") ?? false;
+
+            string inner = Host.RunOnUi(() => Host.SetViewportAsync(w, h, dpr, mobile));
             return ToolResult.Success($"Viewport set to {w}x{h}. Inner size: {inner}");
         }
     }
@@ -132,23 +141,48 @@ namespace MCP_Browser.Tools
 
         public override string Name => "browser_wait_for";
         public override string Description =>
-            "Wait until a CSS selector appears in the page (polls until found or timeout). Use after an action that triggers async content loading.";
+            "Wait for a condition instead of sleeping a fixed time. Give 'text' (visible page text, case-insensitive substring, e.g. \"Change saved\"), " +
+            "'selector', or both (an element matching the selector whose text contains 'text'). Set gone=true to wait for it to DISAPPEAR " +
+            "(e.g. a spinner). Or set idle=true alone to wait until the page has loaded, the DOM has stopped changing and no new network " +
+            "requests are starting. Polls every 150 ms and returns as soon as the condition holds.";
 
         public override ToolParamList Params => new ToolParamList()
-            .String("selector", "CSS selector to wait for.", required: true)
+            .String("selector", "CSS selector to wait for.")
+            .String("text", "Visible text to wait for (case-insensitive substring).")
+            .Bool("gone", "Wait for the selector/text to disappear instead of appear. Default: false.", defaultValue: false)
+            .Bool("idle", "Wait for DOM + network idle (ignores selector/text). Default: false.", defaultValue: false)
+            .Int("quiet_ms", "For idle: how long the page must stay quiet. Default: 500.", defaultValue: 500)
             .Int("timeout_ms", "Max milliseconds to wait. Default: 10000.", defaultValue: 10000);
 
         public override ToolResult Execute(JObject args)
         {
             string selector = args.Value<string>("selector");
-            if (string.IsNullOrWhiteSpace(selector))
-                return ToolResult.Error("INVALID_PARAMS", "Missing 'selector' parameter");
+            string text = args.Value<string>("text");
+            bool gone = args.Value<bool?>("gone") ?? false;
+            bool idle = args.Value<bool?>("idle") ?? false;
             int timeout = args.Value<int?>("timeout_ms") ?? 10000;
 
-            bool found = Host.RunOnUi(() => Host.WaitForSelectorAsync(selector, timeout));
-            return found
-                ? ToolResult.Success($"Selector '{selector}' is present.")
-                : ToolResult.Error("TIMEOUT", $"Selector '{selector}' did not appear within {timeout} ms.");
+            if (idle)
+            {
+                int quiet = args.Value<int?>("quiet_ms") ?? 500;
+                long ms = Host.RunOnUi(() => Host.WaitForIdleAsync(quiet, timeout));
+                return ms >= 0
+                    ? ToolResult.Success($"Page idle after {ms} ms (loaded, no DOM changes or new requests for {quiet} ms).")
+                    : ToolResult.Error("TIMEOUT", $"Page did not become idle within {timeout} ms (it may poll or animate continuously; wait for text/selector instead).");
+            }
+
+            if (string.IsNullOrWhiteSpace(selector) && string.IsNullOrWhiteSpace(text))
+                return ToolResult.Error("INVALID_PARAMS", "Provide 'selector', 'text', or idle=true.");
+
+            string what = string.IsNullOrWhiteSpace(selector) ? $"text \"{text}\""
+                        : string.IsNullOrWhiteSpace(text) ? $"selector '{selector}'"
+                        : $"selector '{selector}' containing \"{text}\"";
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool ok = Host.RunOnUi(() => Host.WaitForConditionAsync(selector, text, gone, timeout));
+            return ok
+                ? ToolResult.Success($"{what} is {(gone ? "gone" : "present")} (after {sw.ElapsedMilliseconds} ms).")
+                : ToolResult.Error("TIMEOUT", $"{what} did not {(gone ? "disappear" : "appear")} within {timeout} ms.");
         }
     }
 }

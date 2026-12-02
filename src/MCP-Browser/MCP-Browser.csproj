@@ -83,6 +83,10 @@
     <Compile Include="Browser\ImageUtil.cs" />
     <Compile Include="Browser\NativeMethods.cs" />
     <Compile Include="Browser\PageScripts.cs" />
+    <Compile Include="Browser\AgentScripts.cs" />
+    <Compile Include="Browser\BrowserHost.Agent.cs">
+      <DependentUpon>BrowserHost.cs</DependentUpon>
+    </Compile>
     <Compile Include="Core\Diag.cs" />
     <Compile Include="Core\ITool.cs" />
     <Compile Include="Core\JsonRpcModels.cs" />

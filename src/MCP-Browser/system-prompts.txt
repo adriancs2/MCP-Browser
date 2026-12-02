@@ -40,7 +40,7 @@ Typical workflow:
      browser_click_at (pixel x,y from a screenshot)
    - browser_type to fill inputs/textareas, by CSS selector or by visible label
    - browser_get_inputs / browser_find_field to discover form fields
-   - browser_upload_file to set a file on an <input type=file>
+   - browser_upload_file to upload a local file via <input type=file>, trigger_selector/trigger_text file chooser interception, or drop_selector drag-and-drop
    - browser_scroll / browser_set_viewport to reveal or resize content
    - browser_wait_for to wait for async content (CSS selector)
    - browser_batch to chain several of these atomically on a window in one call

@@ -1,13 +1,28 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 
 namespace MCP_Browser.Browser
 {
     /// <summary>
     /// JavaScript injected into pages to locate elements the way a person would:
-    /// by visible text, or — for form fields — by their visible label.
+    /// by visible text, or - for form fields - by their visible label.
     /// </summary>
     internal static class PageScripts
     {
+        /// <summary>
+        /// Shared JS helper defining isDisabled(el) so click, click_text, and
+        /// trigger checks evaluate disabled and aria-disabled consistently.
+        /// </summary>
+        public const string DisabledHelperJs =
+            "function isDisabled(e){" +
+            "if(!e)return false;" +
+            "if(e.disabled||e.getAttribute('aria-disabled')==='true')return true;" +
+            "try{if(e.matches&&e.matches(':disabled'))return true;}catch(x){}" +
+            "if(e.getAttribute('aria-disabled')!=='false'){" +
+            "var p=e.parentElement?e.parentElement.closest('button[disabled],fieldset[disabled],[aria-disabled=\"true\"]'):null;" +
+            "if(p)return true;" +
+            "}" +
+            "return false;" +
+            "}";
         /// <summary>
         /// Builds JS that finds visible elements whose rendered text (or aria-label /
         /// title / value / alt) matches <paramref name="text"/>. Returns a JSON array of
@@ -23,6 +38,7 @@ namespace MCP_Browser.Browser
 
             return @"(function(){
   var q = " + q + @", exact = " + (exact ? "true" : "false") + @", doScroll = " + (scrollTo ? "true" : "false") + @", pick = " + index + @";
+  " + DisabledHelperJs + @"
   function norm(s){ return (s||'').replace(/\s+/g,' ').trim(); }
   function visible(e){
     var r = e.getBoundingClientRect();
@@ -30,14 +46,45 @@ namespace MCP_Browser.Browser
     var st = window.getComputedStyle(e);
     return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
   }
+  " + AgentScripts.RefHelperJs + @"
+  // Icon fonts (Material Icons/Symbols, Font Awesome...) render a ligature word like
+  // 'upload' or 'arrow_forward' as text, so a button reads 'uploadUpload'. Strip them.
+  function isIcon(el){
+    if (!el || el.nodeType !== 1) return false;
+    var tn = el.tagName.toLowerCase();
+    if (tn === 'mat-icon' || tn === 'material-icon' || tn === 'svg') return true;
+    var c = (typeof el.className === 'string') ? el.className : '';
+    if (/(^|\s|-)(material-icons|material-symbols[\w-]*|google-symbols|icon|icons|fa|fas|far|fab|fa-[\w-]+|glyphicon[\w-]*|bi|bi-[\w-]+)(\s|$)/i.test(c)) return true;
+    if (el.getAttribute('aria-hidden') === 'true' && norm(el.textContent).length <= 30) return true;
+    var ff = '';
+    try { ff = getComputedStyle(el).fontFamily || ''; } catch (x) {}
+    return /material (icons|symbols)|google symbols|font ?awesome|icomoon/i.test(ff);
+  }
+  function textNoIcons(e){
+    var out = '';
+    (function walk(n){
+      for (var c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) out += c.nodeValue + ' ';
+        else if (c.nodeType === 1 && !isIcon(c)) {
+          var st = getComputedStyle(c);
+          if (st.display !== 'none' && st.visibility !== 'hidden') walk(c);
+        }
+      }
+    })(e);
+    return norm(out);
+  }
   function labelOf(e){
-    var t = norm(e.innerText || e.textContent);
+    var t = textNoIcons(e) || norm(e.innerText || e.textContent);
     if (!t) t = norm(e.getAttribute('aria-label') || e.getAttribute('title') || e.value || e.getAttribute('alt') || '');
     return t;
   }
   function matchesText(e){
+    var raw = norm(e.innerText || e.textContent);
+    // textNoIcons walks the subtree, so only pay for it when the raw text could hide a match.
+    var clean = (raw && raw.toLowerCase().indexOf(ql) >= 0) ? textNoIcons(e) : '';
     var candidates = [
-      norm(e.innerText || e.textContent),
+      clean,
+      raw,
       norm(e.getAttribute('aria-label')),
       norm(e.getAttribute('title')),
       norm(e.value),
@@ -76,6 +123,27 @@ namespace MCP_Browser.Browser
     if (!matchesText(e)) continue;
     hits.push(e);
   }
+  var viaFallback = false;
+  // Nothing semantic matched: many apps make plain <div>/<span> rows clickable with a JS
+  // handler. Search every element, then climb to the nearest clickable ancestor
+  // (semantic clickable selector, or a cursor:pointer box).
+  if (!hits.length && " + (clickableOnly ? "true" : "false") + @") {
+    var all = document.querySelectorAll('body *'), seenUp = [];
+    for (var a = 0; a < all.length; a++) {
+      var el = all[a];
+      if (el.children.length > 3) continue;   // a leaf-ish text holder, not a whole section
+      if (!visible(el) || !matchesText(el)) continue;
+      var up = el, hop = 0, target = null;
+      while (up && up !== document.body && hop < 8) {
+        if (up.matches(" + JsonConvert.SerializeObject(clickableSel) + @") || getComputedStyle(up).cursor === 'pointer') { target = up; }
+        else if (target) break;
+        up = up.parentElement; hop++;
+      }
+      if (target && seenUp.indexOf(target) < 0) { seenUp.push(target); }
+    }
+    hits = seenUp;
+    viaFallback = hits.length > 0;
+  }
   // Prefer the innermost match: drop any hit that contains another hit.
   var inner = hits.filter(function(e){
     return !hits.some(function(o){ return o !== e && e.contains(o); });
@@ -85,15 +153,19 @@ namespace MCP_Browser.Browser
   }
   var out = inner.map(function(e, i){
     var r = e.getBoundingClientRect();
-    return {
+    var o = {
       index: i,
+      ref: mcpRef(e),
       tag: e.tagName.toLowerCase(),
       text: labelOf(e).slice(0, 120),
       selector: cssPath(e),
+      disabled: isDisabled(e),
       x: Math.round(r.left + r.width / 2),
       y: Math.round(r.top + r.height / 2),
       in_viewport: r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth
     };
+    if (viaFallback) o.via = 'clickable-ancestor';
+    return o;
   });
   return JSON.stringify(out);
 })()";
@@ -120,6 +192,7 @@ namespace MCP_Browser.Browser
             return @"(function(){
   var q = " + q + @", exact = " + (exact ? "true" : "false") + @";
   var ql = q.toLowerCase();
+  " + AgentScripts.RefHelperJs + @"
   function norm(s){ return (s||'').replace(/\s+/g,' ').trim(); }
   function match(t){
     t = norm(t).toLowerCase();
@@ -142,6 +215,15 @@ namespace MCP_Browser.Browser
     if (r.width <= 0 || r.height <= 0) return false;
     var st = window.getComputedStyle(e);
     return st.visibility !== 'hidden' && st.display !== 'none';
+  }
+  // A caption-shaped block (short inert text) or a block holding another field: either
+  // way, captions further back belong to something else, so the backward scan stops.
+  function stopsScan(el){
+    if (!el) return true;
+    if (/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(el.tagName)) return true;
+    if (el.querySelector && el.querySelector('input,select,textarea')) return true;
+    var t = norm(el.innerText || el.textContent);
+    return t.length > 0 && t.length <= 200;
   }
   function cssPath(e){
     if (e.id && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) return '#' + CSS.escape(e.id);
@@ -206,6 +288,7 @@ namespace MCP_Browser.Browser
       var sib = e.previousElementSibling, hops = 0;
       while (sib && hops < 3 && !why) {
         if (labelish(sib)) { why = 'preceding-text'; lab = norm(sib.innerText || sib.textContent); rank = 7; }
+        else if (stopsScan(sib)) break;     // nearer caption/field: anything further back isn't ours
         sib = sib.previousElementSibling; hops++;
       }
     }
@@ -222,9 +305,29 @@ namespace MCP_Browser.Browser
             lab = norm(s.innerText || s.textContent);
             rank = 8 + up;
           }
+          else if (stopsScan(s)) { up = 99; break; }   // the nearest caption belongs to this field and isn't a match
           s = s.previousElementSibling; hops2++;
         }
         anc = anc.parentElement; up++;
+      }
+    }
+    if (!why) {
+      // Two-column grid forms: the caption sits in its own column to the LEFT of the
+      // field, on the same row, with no DOM relationship. Compare geometry within a
+      // shared ancestor: vertically overlapping, horizontally before the field.
+      var fr = e.getBoundingClientRect(), box = e.parentElement, lvl = 0;
+      while (box && lvl < 6 && !why) {
+        var texts = box.querySelectorAll('label,span,div,p,td,th,dt');
+        for (var k = 0; k < texts.length && !why; k++) {
+          var tEl = texts[k];
+          if (tEl.contains(e) || !labelish(tEl) || !visible(tEl)) continue;
+          var tr = tEl.getBoundingClientRect();
+          var midY = tr.top + tr.height / 2;
+          if (tr.right <= fr.left + 4 && midY >= fr.top - 6 && midY <= fr.bottom + 6 && fr.left - tr.right < 600) {
+            why = 'same-row-text'; lab = norm(tEl.innerText || tEl.textContent); rank = 11;
+          }
+        }
+        box = box.parentElement; lvl++;
       }
     }
     if (!why && e.parentElement && match(ownText(e.parentElement))) {
@@ -237,6 +340,7 @@ namespace MCP_Browser.Browser
 
     var r = e.getBoundingClientRect();
     out.push({
+      ref: mcpRef(e),
       tag: e.tagName.toLowerCase(),
       type: (e.getAttribute('type') || '').toLowerCase(),
       name: e.name || '',

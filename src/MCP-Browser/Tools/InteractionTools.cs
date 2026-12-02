@@ -1,4 +1,4 @@
-﻿using MCP_Browser.Browser;
+using MCP_Browser.Browser;
 using MCP_Browser.Core;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -13,25 +13,45 @@ namespace MCP_Browser.Tools
 
         public override string Name => "browser_click";
         public override string Description =>
-            "Click an element matched by a CSS selector (scrolls it into view first). For clicking a precise pixel location " +
-            "from a screenshot instead, use browser_click_at.";
+            "Click an element matched by a CSS selector or by a 'ref' (e.g. ref_12, returned by browser_find_text, browser_find_field, " +
+            "browser_get_inputs and change reports). Scrolls it into view first. A selector that matches several visible elements is " +
+            "rejected with the candidates' refs rather than clicking a guess. Reports what the click changed (dialogs, toasts, URL). " +
+            "For a precise pixel location from a screenshot, use browser_click_at.";
 
         public override ToolParamList Params => new ToolParamList()
-            .String("selector", "CSS selector of the element to click.", required: true);
+            .String("selector", "CSS selector of the element to click. Provide this or 'ref'.")
+            .String("ref", "Element ref such as 'ref_12'. Provide this or 'selector'.")
+            .Int("wait_enabled_ms", "Max milliseconds to wait if the matched element is disabled (disabled or aria-disabled=\"true\") before failing. Default: 1500.", defaultValue: 1500)
+            .Bool("observe", ObserveParamDoc, defaultValue: true);
 
         public override ToolResult Execute(JObject args)
         {
-            string selector = args.Value<string>("selector");
-            if (string.IsNullOrWhiteSpace(selector))
-                return ToolResult.Error("INVALID_PARAMS", "Missing 'selector' parameter");
+            string selector = ResolveTarget(args, "selector", "ref", true, out string err);
+            if (err != null)
+                return ToolResult.Error("INVALID_PARAMS", err);
 
-            string sel = JsonConvert.SerializeObject(selector);
-            string js = "(function(){var el=document.querySelector(" + sel + ");if(!el)return 'NOTFOUND';" +
-                        "el.scrollIntoView({block:'center',inline:'center'});el.click();return 'OK';})()";
-            string r = Host.RunOnUi(() => Host.ExecuteScriptAsync(js));
-            if (r == "\"NOTFOUND\"")
-                return ToolResult.Error("NOT_FOUND", $"No element matched selector '{selector}'.");
-            return ToolResult.Success($"Clicked element '{selector}'.");
+            int waitEnabledMs = args.Value<int?>("wait_enabled_ms") ?? 1500;
+            bool observe = WantsObserve(args);
+
+            try
+            {
+                string r = observe
+                    ? Host.RunOnUi(() => Host.ObserveAsync(() => Host.ClickBySelectorAsync(selector, autoScroll: true, waitEnabledMs: waitEnabledMs)))
+                    : Host.RunOnUi(() => Host.ClickBySelectorAsync(selector, autoScroll: true, waitEnabledMs: waitEnabledMs));
+                return ToolResult.Success(r);
+            }
+            catch (ElementNotFoundException ex)
+            {
+                return ToolResult.Error("NOT_FOUND", ex.Message);
+            }
+            catch (AmbiguousElementException ex)
+            {
+                return ToolResult.Error("AMBIGUOUS", ex.Message);
+            }
+            catch (ElementDisabledException ex)
+            {
+                return ToolResult.Error("ELEMENT_DISABLED", ex.Message);
+            }
         }
     }
 
@@ -50,7 +70,8 @@ namespace MCP_Browser.Tools
             .Number("x", "X coordinate in viewport CSS pixels (from the left edge).", required: true)
             .Number("y", "Y coordinate in viewport CSS pixels (from the top edge).", required: true)
             .StringEnum("button", "Mouse button.", new[] { "left", "right", "middle" }, defaultValue: "left")
-            .Int("click_count", "Number of clicks (2 = double-click).", defaultValue: 1);
+            .Int("click_count", "Number of clicks (2 = double-click).", defaultValue: 1)
+            .Bool("observe", ObserveParamDoc, defaultValue: true);
 
         public override ToolResult Execute(JObject args)
         {
@@ -61,7 +82,9 @@ namespace MCP_Browser.Tools
             string button = args.Value<string>("button") ?? "left";
             int clickCount = args.Value<int?>("click_count") ?? 1;
 
-            string r = Host.RunOnUi(() => Host.ClickAtAsync(x, y, button, clickCount));
+            string r = WantsObserve(args)
+                ? Host.RunOnUi(() => Host.ObserveAsync(() => Host.ClickAtAsync(x, y, button, clickCount)))
+                : Host.RunOnUi(() => Host.ClickAtAsync(x, y, button, clickCount));
             return ToolResult.Success(r);
         }
     }
@@ -80,8 +103,9 @@ namespace MCP_Browser.Tools
             "frameworks (React/Vue/etc.) register the change.";
 
         public override ToolParamList Params => new ToolParamList()
-            .String("selector", "CSS selector of the input or textarea. Provide this or 'label'.")
-            .String("label", "Visible label/caption of the field. Provide this or 'selector'.")
+            .String("selector", "CSS selector of the input or textarea. Provide one of 'selector', 'ref' or 'label'.")
+            .String("ref", "Field ref such as 'ref_7' from browser_find_field or browser_get_inputs.")
+            .String("label", "Visible label/caption of the field. Provide one of 'selector', 'ref' or 'label'.")
             .String("text", "Text to type.", required: true)
             .Bool("exact", "Require an exact whole-label match rather than a substring match. Default: false.", defaultValue: false)
             .Int("index", "Which match to use when several fields matched the label, as reported by browser_find_field.")
@@ -89,7 +113,9 @@ namespace MCP_Browser.Tools
 
         public override ToolResult Execute(JObject args)
         {
-            string selector = args.Value<string>("selector");
+            string selector = ResolveTarget(args, "selector", "ref", false, out string err);
+            if (err != null)
+                return ToolResult.Error("INVALID_PARAMS", err);
             string label = args.Value<string>("label");
             string text = args.Value<string>("text");
 
@@ -99,8 +125,8 @@ namespace MCP_Browser.Tools
             if (hasSelector == hasLabel)
                 return ToolResult.Error("INVALID_PARAMS",
                     hasSelector
-                        ? "Provide either 'selector' or 'label', not both."
-                        : "Missing target: provide either 'selector' or 'label'.");
+                        ? "Provide only one of 'selector', 'ref' or 'label'."
+                        : "Missing target: provide 'selector', 'ref' or 'label'.");
 
             if (hasLabel)
             {
@@ -137,25 +163,89 @@ namespace MCP_Browser.Tools
 
         public override string Name => "browser_upload_file";
         public override string Description =>
-            "Set the file of a <input type=file> element (matched by CSS selector) to a local file path. Use this to upload files via forms.";
+            "Upload a local file using one of four modes: " +
+            "(1) 'selector' to set an existing <input type=file> element directly; " +
+            "(2) 'trigger_selector' or (3) 'trigger_text' to click a trigger button while intercepting the native file chooser via CDP (for SPAs that create <input type=file> dynamically); " +
+            "or (4) 'drop_selector' to dispatch a synthetic DataTransfer drop event onto a drag-and-drop zone.";
 
         public override ToolParamList Params => new ToolParamList()
-            .String("selector", "CSS selector of the file input element.", required: true)
-            .String("file_path", "Full local path of the file to upload.", required: true);
+            .String("selector", "CSS selector of an existing <input type=file> element.")
+            .String("trigger_selector", "CSS selector of a button/element that opens a file chooser when clicked (intercepted via CDP).")
+            .String("trigger_ref", "Ref (e.g. 'ref_12' from browser_find_text) of a button that opens a file chooser when clicked (intercepted via CDP).")
+            .String("trigger_text", "Visible text of a button/element that opens a file chooser when clicked (intercepted via CDP). Icon-font ligatures such as 'upload' in 'uploadUpload' are ignored when matching.")
+            .String("drop_selector", "CSS selector of a dropzone element onto which the file is dropped via a synthetic DataTransfer drop event.")
+            .String("file_path", "Full local path of the file to upload.", required: true)
+            .Bool("exact", "For trigger_text: require an exact whole-text match rather than a substring match. Default: false.", defaultValue: false)
+            .Int("index", "For trigger_text: which match to click when several matched, as reported by browser_find_text.")
+            .Int("timeout_ms", "For trigger_selector/trigger_text: max milliseconds to wait for the file chooser dialog. Default: 5000.", defaultValue: 5000)
+            .Int("wait_enabled_ms", "For trigger_selector/trigger_text: max milliseconds to wait if the trigger is disabled. Default: 1500.", defaultValue: 1500);
 
         public override ToolResult Execute(JObject args)
         {
             string selector = args.Value<string>("selector");
+            string triggerSelector = ResolveTarget(args, "trigger_selector", "trigger_ref", false, out string trigErr);
+            if (trigErr != null)
+                return ToolResult.Error("INVALID_PARAMS", trigErr);
+            string triggerText = args.Value<string>("trigger_text");
+            string dropSelector = args.Value<string>("drop_selector");
             string path = args.Value<string>("file_path");
-            if (string.IsNullOrWhiteSpace(selector))
-                return ToolResult.Error("INVALID_PARAMS", "Missing 'selector' parameter");
+
             if (string.IsNullOrWhiteSpace(path))
                 return ToolResult.Error("INVALID_PARAMS", "Missing 'file_path' parameter");
-            if (!File.Exists(path))
+
+            bool hasSelector = !string.IsNullOrWhiteSpace(selector);
+            bool hasTriggerSelector = !string.IsNullOrWhiteSpace(triggerSelector);
+            bool hasTriggerText = !string.IsNullOrWhiteSpace(triggerText);
+            bool hasDropSelector = !string.IsNullOrWhiteSpace(dropSelector);
+
+            int modeCount = (hasSelector ? 1 : 0) + (hasTriggerSelector ? 1 : 0) + (hasTriggerText ? 1 : 0) + (hasDropSelector ? 1 : 0);
+            if (modeCount == 0)
+                return ToolResult.Error("INVALID_PARAMS", "Provide one of 'selector', 'trigger_selector', 'trigger_text', or 'drop_selector'.");
+            if (modeCount > 1)
+                return ToolResult.Error("INVALID_PARAMS", "Provide only one of 'selector', 'trigger_selector', 'trigger_text', or 'drop_selector'.");
+
+            string fullPath;
+            try { fullPath = Path.GetFullPath(path); }
+            catch (Exception ex) { return ToolResult.Error("INVALID_PARAMS", $"Invalid 'file_path': {ex.Message}"); }
+
+            if (!File.Exists(fullPath))
                 return ToolResult.Error("FILE_NOT_FOUND", $"File not found: {path}");
 
-            string r = Host.RunOnUi(() => Host.SetFileInputAsync(selector, path));
-            return ToolResult.Success(r);
+            bool exact = args.Value<bool?>("exact") ?? false;
+            int index = args.Value<int?>("index") ?? -1;
+            int timeoutMs = args.Value<int?>("timeout_ms") ?? 5000;
+            int waitEnabledMs = args.Value<int?>("wait_enabled_ms") ?? 1500;
+
+            try
+            {
+                string r;
+                if (hasSelector)
+                    r = Host.RunOnUi(() => Host.SetFileInputAsync(selector, fullPath));
+                else if (hasTriggerSelector)
+                    r = Host.RunOnUi(() => Host.UploadFileViaTriggerSelectorAsync(triggerSelector, fullPath, waitEnabledMs, timeoutMs));
+                else if (hasTriggerText)
+                    r = Host.RunOnUi(() => Host.UploadFileViaTriggerTextAsync(triggerText, exact, index, fullPath, waitEnabledMs, timeoutMs));
+                else
+                    r = Host.RunOnUi(() => Host.DropFileOnElementAsync(dropSelector, fullPath));
+
+                return ToolResult.Success(r);
+            }
+            catch (ElementNotFoundException ex)
+            {
+                return ToolResult.Error("NOT_FOUND", ex.Message);
+            }
+            catch (ElementDisabledException ex)
+            {
+                return ToolResult.Error("ELEMENT_DISABLED", ex.Message);
+            }
+            catch (AmbiguousElementException ex)
+            {
+                return ToolResult.Error("AMBIGUOUS", ex.Message);
+            }
+            catch (ArgumentException ex)
+            {
+                return ToolResult.Error(hasTriggerText ? "NOT_FOUND_OR_AMBIGUOUS" : "INVALID_PARAMS", ex.Message);
+            }
         }
     }
 }

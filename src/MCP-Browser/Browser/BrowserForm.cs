@@ -131,14 +131,28 @@ namespace MCP_Browser.Browser
         }
 
         /// <summary>
-        /// Sizes the window so the PAGE area (not the whole client area) is exactly
-        /// width x height CSS pixels — the toolbar is added on top.
+        /// Sizes the window so the PAGE area (not the whole client area) is
+        /// width x height CSS pixels when it fits on the current monitor, clamping
+        /// cleanly to the monitor working area when a larger virtual viewport is
+        /// emulated via CDP Emulation.setDeviceMetricsOverride.
         /// </summary>
         public void SetViewportSize(int width, int height)
         {
             if (WindowState != FormWindowState.Normal)
                 WindowState = FormWindowState.Normal;
-            ClientSize = new Size(width, height + _toolbar.Height + _tabBar.Height);
+
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int chromeW = Math.Max(0, Width - ClientSize.Width);
+            int borderH = Math.Max(0, Height - ClientSize.Height);
+            int toolbarH = _toolbar.Height + _tabBar.Height;
+            int maxClientW = Math.Max(MinimumSize.Width, wa.Width - chromeW);
+            int maxPageH = Math.Max(MinimumSize.Height - borderH - toolbarH, wa.Height - borderH - toolbarH);
+            int targetW = Math.Max(MinimumSize.Width, Math.Min(width, maxClientW));
+            int targetH = Math.Max(MinimumSize.Height - borderH, Math.Min(height, maxPageH) + toolbarH);
+            ClientSize = new Size(targetW, targetH);
+
+            if (Right > wa.Right) Left = Math.Max(wa.Left, wa.Right - Width);
+            if (Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
         }
 
         /// <summary>Updates the visible tab strip to match BrowserHost's tab list.</summary>

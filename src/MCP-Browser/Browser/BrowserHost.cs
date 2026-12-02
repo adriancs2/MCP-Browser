@@ -22,6 +22,24 @@ namespace MCP_Browser.Browser
                 : $"The browser window '{windowName}' was closed while this action was running. Call the tool again to reopen it.") { }
     }
 
+    /// <summary>Raised when a target DOM element cannot be found.</summary>
+    public class ElementNotFoundException : Exception
+    {
+        public ElementNotFoundException(string message) : base(message) { }
+    }
+
+    /// <summary>Raised when a target element remains disabled after waiting.</summary>
+    public class ElementDisabledException : Exception
+    {
+        public ElementDisabledException(string message) : base(message) { }
+    }
+
+    /// <summary>A CSS selector matched more than one element, so acting on it would be a guess.</summary>
+    public class AmbiguousElementException : Exception
+    {
+        public AmbiguousElementException(string message) : base(message) { }
+    }
+
     /// <summary>
     /// Owns the browser's UI thread, the shared CoreWebView2Environment, and
     /// the lifetime of one or more named browser windows.

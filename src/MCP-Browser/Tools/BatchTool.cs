@@ -1,4 +1,4 @@
-﻿using MCP_Browser.Browser;
+using MCP_Browser.Browser;
 using MCP_Browser.Core;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -235,14 +235,20 @@ namespace MCP_Browser.Tools
                         if (string.IsNullOrWhiteSpace(selector))
                             return StepOutcome.Bad("INVALID_PARAMS", "Missing 'selector'.");
 
-                        string sel = JsonConvert.SerializeObject(selector);
-                        string scrollJs = autoScroll ? "el.scrollIntoView({block:'center',inline:'center'});" : "";
-                        string js = "(function(){var el=document.querySelector(" + sel + ");if(!el)return 'NOTFOUND';" + scrollJs + "el.click();return 'OK';})()";
-                        string r = Host.RunOnUi(() => Host.ExecuteScriptAsync(js));
-
-                        return r == "\"NOTFOUND\""
-                            ? StepOutcome.Bad("NOT_FOUND", $"No element matched '{selector}'.")
-                            : StepOutcome.Good($"Clicked '{selector}'.");
+                        int waitEnabledMs = a.Value<int?>("wait_enabled_ms") ?? 1500;
+                        try
+                        {
+                            string r = Host.RunOnUi(() => Host.ClickBySelectorAsync(selector, autoScroll, waitEnabledMs));
+                            return StepOutcome.Good(r);
+                        }
+                        catch (ElementNotFoundException ex)
+                        {
+                            return StepOutcome.Bad("NOT_FOUND", ex.Message);
+                        }
+                        catch (ElementDisabledException ex)
+                        {
+                            return StepOutcome.Bad("ELEMENT_DISABLED", ex.Message);
+                        }
                     }
 
                 case "click_text":
@@ -256,11 +262,16 @@ namespace MCP_Browser.Tools
                         int index = a.Value<int?>("index") ?? -1;
                         string button = a.Value<string>("button") ?? "left";
                         int clickCount = a.Value<int?>("click_count") ?? 1;
+                        int waitEnabledMs = a.Value<int?>("wait_enabled_ms") ?? 1500;
 
                         try
                         {
-                            string r = Host.RunOnUi(() => Host.ClickByTextAsync(text, exact, clickableOnly, index, button, clickCount));
+                            string r = Host.RunOnUi(() => Host.ClickByTextAsync(text, exact, clickableOnly, index, button, clickCount, waitEnabledMs));
                             return StepOutcome.Good(r);
+                        }
+                        catch (ElementDisabledException ex)
+                        {
+                            return StepOutcome.Bad("ELEMENT_DISABLED", ex.Message);
                         }
                         catch (ArgumentException ex)
                         {
