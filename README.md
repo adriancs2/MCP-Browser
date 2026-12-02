@@ -27,8 +27,12 @@ runtime that already ships with Windows 10 and 11.
 - **It stays out of your way.** Nothing appears until the agent actually needs the
   browser. Minimize the window and the agent keeps working. Close it and the next
   request simply opens it again.
-- **It keeps its session.** Cookies, logins and local storage persist between calls
-  and between restarts, so the agent can work inside sites you have signed in to.
+- **It keeps its session - or isolates it.** Cookies, logins and local storage persist between calls
+  and between restarts, so the agent can work inside sites you have signed in to. Need a clean slate?
+  Open a named window with `private=true` for an isolated InPrivate cookie jar.
+- **Multiple windows for parallel agents.** Every tool defaults to the `"default"` window, or accepts
+  a `window` name to drive an independent browser window with its own tabs. Concurrent calls targeting
+  different windows run in parallel without blocking each other.
 - **It is built to be cheap on tokens.** Screenshots are resized and JPEG-compressed
   by default, pages can be read as text instead of images, and a whole sequence of
   actions can be sent in one batched call.
@@ -46,8 +50,7 @@ runtime that already ships with Windows 10 and 11.
 | You close the window | The program keeps running. The next browser request opens a new window and reloads the pages that were open. |
 | The AI client exits | The program exits with it. |
 
-The window title is **MCP Browser for AI**. It has back, forward and reload buttons,
-an address bar you can type into yourself, and an **About** button.
+The default window title is **MCP Browser for AI** (named windows show **MCP Browser for AI - [name]**, or **(Private)** when opened in InPrivate mode). Each window has a tab bar, back, forward and reload buttons, an address bar you can type into yourself, and an **About** button.
 
 ## Requirements
 
@@ -122,19 +125,20 @@ Then just ask: *"Open example.com and tell me what's on the page."*
 
 ## Tools
 
-Twenty-nine tools, all prefixed `browser_`.
+Thirty-two tools, all prefixed `browser_`. Every browser tool (except `list_windows`) accepts an optional `window` parameter (default `"default"`) to target or auto-create a named window.
 
 | Group | Tools | What they do |
 |---|---|---|
 | Navigate | `navigate` `back` `forward` `reload` | Open a URL and move through history. Bare addresses such as `example.com` or `localhost:8080` are accepted. |
-| Tabs | `new_tab` `switch_tab` `close_tab` `list_tabs` | Work with several pages in one shared session. |
+| Windows | `open_window` `close_window` `list_windows` `show_window` `hide_window` | Open named windows (shared cookies by default, or `private=true` for an isolated InPrivate profile), close or list open windows, bring a window to the front, or minimize it. |
+| Tabs | `new_tab` `switch_tab` `close_tab` `list_tabs` | Work with several pages inside the target window. |
 | See | `screenshot` | Capture the viewport or the full page as JPEG or PNG, with a width cap and quality setting to control token cost. |
 | Read | `get_text` `get_inputs` `find_text` `find_field` `get_console` | Read page text, list form fields, locate elements by visible text or label, and read console messages and failed network requests. |
 | Act | `click` `click_text` `click_at` `type` `upload_file` `scroll` `set_viewport` | Click by CSS selector, by visible text, or at a pixel from a screenshot; type into fields by selector or label; upload files; scroll and resize. |
 | Wait | `wait` `wait_for` | Pause, or wait for an element to appear. |
 | Script | `execute_js` `http_request` | Run JavaScript in the page, or make an HTTP request with the page's cookies and origin. |
-| Batch | `batch` | Run a chain of the actions above in a single call. Stops at the first failure and returns a structured result with any console and network errors. |
-| Housekeeping | `clear_cache` `show_window` `hide_window` `downloads` | Wipe cache and site data; bring the window to the front; minimize it; list downloaded files and wait for them to finish. |
+| Batch | `batch` | Run a chain of the actions above atomically in a single call. Stops at the first failure and returns a structured result with any console and network errors. |
+| Housekeeping | `clear_cache` `downloads` | Wipe cache and site data; list downloaded files and wait for them to finish. |
 
 ### Things that differ from a hand-driven browser
 
