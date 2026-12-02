@@ -1,31 +1,39 @@
-MCP Browser — a Chromium (WebView2) browser you can drive as MCP tools.
+MCP Browser - a Chromium (WebView2) browser you can drive as MCP tools.
 
-One browser window is shared across all calls; cookies, storage, and the
-current page persist between tool calls, so you can navigate, act, and observe
-across many steps in one session.
+Supports one or more independent browser windows, each with its own tabs.
+Cookies, storage, and open pages persist between tool calls so you can navigate,
+act, and observe across many steps in one session.
 
-The windows and the user:
+Windows and sessions:
 - No window is open at startup. Calling any browser tool without a 'window'
   parameter targets the "default" window, opening it and bringing it to the front
   on first use.
 - Multiple named windows: pass window="<name>" to any tool to work in an
   independent browser window with its own tabs (auto-created on first use, sharing
-  the main cookies/logins by default).
-- For isolated cookies/storage (InPrivate), call browser_open_window(window="<name>",
-  private=true) first. Each private window gets its own isolated InPrivate profile.
-- Use browser_list_windows to see all open windows and browser_close_window to
-  close a window and discard its tabs when done.
-- The user can see windows and may minimize or close them at any time. Tools keep
-  working while minimized; browser_screenshot restores a window on its own.
-  If the user closes a window, the next call reopens it with the same pages loaded
-  (cookies and logins are kept; unsaved form input and scroll position are not).
-- browser_show_window raises a window for the user; browser_hide_window minimizes it.
+  the main cookies and logins by default). Calls targeting different windows can
+  run concurrently without blocking each other.
+- Isolated sessions (InPrivate): call browser_open_window(window="<name>",
+  private=true) first. Each private window gets its own isolated InPrivate profile
+  (cookies/storage are not shared with "default" or other private windows, and are
+  cleared when closed). The "default" window cannot be private.
+- Window management:
+  - browser_list_windows lists all open windows, their private mode, tab counts,
+    and active URLs.
+  - browser_close_window closes a window and discards its tabs (closes immediately
+    even if another call is waiting on it). Always close named windows you created
+    when finished.
+  - browser_show_window raises a window for the user; browser_hide_window minimizes it.
+- User interaction: the user can see windows and may minimize or close them at any
+  time. Tools keep working while minimized; browser_screenshot restores a window on
+  its own. If the user manually closes a window, the next call reopens it with the
+  same pages loaded (cookies and logins are kept; unsaved form input and scroll
+  position are not).
 
 Typical workflow:
 1. browser_navigate to a URL (bare hosts and ports are fine: "example.com",
    "localhost:8080"). It performs a GET and waits for load.
 2. browser_screenshot to SEE the page. Prefer format="jpg" with a capped
-   max_width and moderate quality to keep token cost low (cost ≈ width*height/750).
+   max_width and moderate quality to keep token cost low (cost ~ width*height/750).
    Use full_page=true to capture the whole scrollable page.
 3. Act on the page:
    - browser_click (CSS selector), browser_click_text (visible text) or
@@ -35,7 +43,7 @@ Typical workflow:
    - browser_upload_file to set a file on an <input type=file>
    - browser_scroll / browser_set_viewport to reveal or resize content
    - browser_wait_for to wait for async content (CSS selector)
-   - browser_batch to chain several of these in one call
+   - browser_batch to chain several of these atomically on a window in one call
 4. Read data:
    - browser_get_text for page/element text without an image
    - browser_get_console for console messages and failed network requests
@@ -44,16 +52,18 @@ Typical workflow:
 
 Things that behave differently from a hand-driven browser:
 - Links and scripts that open a new window (target=_blank, window.open) open a
-  new TAB instead, which becomes the active tab. If a click seems to have done
-  nothing, check browser_list_tabs.
+  new TAB in the same window instead, which becomes the active tab. If a click
+  seems to have done nothing, check browser_list_tabs.
 - alert / confirm / prompt / "leave page?" dialogs are accepted automatically so
   they cannot block you. Each one is recorded in browser_get_console as
-  "[dialog:...]". A confirm() therefore always answers OK — be deliberate
+  "[dialog:...]". A confirm() therefore always answers OK - be deliberate
   before clicking something destructive.
+- Downloads are saved automatically without a Save dialog, and download notices
+  are attached to the tool responses of the window that triggered them.
 
 Clicking from a screenshot: browser_click_at uses viewport CSS pixels. If the
 screenshot was downscaled (max_width/scale), the screenshot output reports the
-image-to-viewport scale factor — divide the image pixel by that factor to get
+image-to-viewport scale factor - divide the image pixel by that factor to get
 the click coordinate.
 
 Keep screenshots small: lower quality, cap max_width, or reduce the viewport /
