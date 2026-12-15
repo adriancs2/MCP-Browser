@@ -267,6 +267,51 @@ namespace MCP_Browser.Browser
             return await _core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", p.ToString(Formatting.None));
         }
 
+        // ---- AI Cursor Overlay -----------------------------------------------
+
+        /// <summary>
+        /// Glides the cute in-page AI cursor to (x, y) and plays a short action
+        /// animation (click / dblclick / right / type / drop) when enabled in config.
+        /// Never throws — if the page is not scriptable or times out, it quietly returns.
+        /// </summary>
+        private async Task AnimateAiCursorAsync(CoreWebView2 core, double x, double y, string action, string label = null, int? idleMsOverride = null)
+        {
+            if (!Core.McpConfig.ShowAiCursor || core == null) return;
+            if (double.IsNaN(x) || double.IsNaN(y) || double.IsInfinity(x) || double.IsInfinity(y)) return;
+
+            var tab = ActiveTab;
+            double? fromX = tab?.LastCursorX;
+            double? fromY = tab?.LastCursorY;
+
+            int glideMin = Core.McpConfig.AiCursorGlideMinMs;
+            int glideMax = Core.McpConfig.AiCursorGlideMaxMs;
+            int tapMs = Core.McpConfig.AiCursorTapMs;
+            int idleMs = idleMsOverride ?? Core.McpConfig.AiCursorIdleTimeoutMs;
+
+            try
+            {
+                string js = CursorOverlay.BuildAnimateJs(fromX, fromY, x, y, action, label, glideMin, glideMax, tapMs, idleMs);
+                var p = new JObject
+                {
+                    ["expression"] = js,
+                    ["awaitPromise"] = true,
+                    ["returnByValue"] = true
+                };
+                var evalTask = core.CallDevToolsProtocolMethodAsync("Runtime.evaluate", p.ToString(Formatting.None));
+                await Task.WhenAny(evalTask, Task.Delay(glideMax + tapMs + 700));
+            }
+            catch
+            {
+                // Non-scriptable page (e.g. PDF or error page) — proceed without cursor.
+            }
+
+            if (tab != null)
+            {
+                tab.LastCursorX = x;
+                tab.LastCursorY = y;
+            }
+        }
+
         // ---- Screenshot ------------------------------------------------------
 
         /// <summary>
@@ -287,8 +332,14 @@ namespace MCP_Browser.Browser
             CoreWebView2 core = _core;
             var p = new JObject { ["format"] = "png" };
             string savedScroll = null;
+            bool cursorHidden = false;
             try
             {
+                if (Core.McpConfig.ShowAiCursor)
+                {
+                    try { await core.ExecuteScriptAsync(CursorOverlay.HideJs); cursorHidden = true; } catch { }
+                }
+
                 if (fullPage)
                 {
                     // 0. app-shell pages scroll an inner container, not the document: stitch that instead
@@ -331,6 +382,10 @@ namespace MCP_Browser.Browser
                         await core.ExecuteScriptAsync("window.scrollTo(" + sx.ToString(inv) + "," + sy.ToString(inv) + ")");
                     }
                     catch { }
+                }
+                if (cursorHidden)
+                {
+                    try { await core.ExecuteScriptAsync(CursorOverlay.ShowJs); } catch { }
                 }
             }
         }
@@ -664,7 +719,25 @@ namespace MCP_Browser.Browser
         /// </summary>
         public async Task<string> ClickBySelectorAsync(string selector, bool autoScroll = true, int waitEnabledMs = 1500)
         {
-            JObject st = await PrepareSelectorClickAsync(selector, autoScroll, waitEnabledMs, performDomClick: true);
+            JObject st;
+            if (Core.McpConfig.ShowAiCursor)
+            {
+                st = await PrepareSelectorClickAsync(selector, autoScroll, waitEnabledMs, performDomClick: false);
+                bool onScreen = st["onScreen"]?.Value<bool>() ?? false;
+                if (onScreen)
+                {
+                    double x = st["x"]?.Value<double>() ?? 0;
+                    double y = st["y"]?.Value<double>() ?? 0;
+                    await AnimateAiCursorAsync(_core, x, y, "click", "click");
+                }
+                string sel = JsonConvert.SerializeObject(selector);
+                await _core.ExecuteScriptAsync("(function(){var el=document.querySelector(" + sel + ");if(el)el.click();})()");
+            }
+            else
+            {
+                st = await PrepareSelectorClickAsync(selector, autoScroll, waitEnabledMs, performDomClick: true);
+            }
+
             string msg = $"Clicked element '{selector}'.";
             if (st["covered"]?.Value<bool>() ?? false)
             {
@@ -701,9 +774,11 @@ namespace MCP_Browser.Browser
                       "el.click();return JSON.stringify({status:'OK',covered:covered,covering:covered&&t0?(t0.tagName.toLowerCase()+' \"'+(t0.innerText||'').replace(/\\s+/g,' ').trim().slice(0,40)+'\"'):''});"
                     : "var r=el.getBoundingClientRect();" +
                       "var cx=Math.round(r.left+r.width/2),cy=Math.round(r.top+r.height/2);" +
-                      "var topEl=(r.width>0&&r.height>0)?document.elementFromPoint(cx,cy):null;" +
+                      "var onScreen=r.width>0&&r.height>0&&cx>=0&&cy>=0&&cx<innerWidth&&cy<innerHeight;" +
+                      "var topEl=onScreen?document.elementFromPoint(cx,cy):null;" +
                       "var canMouse=!!(topEl&&(el===topEl||el.contains(topEl)||topEl.contains(el)));" +
-                      "return JSON.stringify({status:'READY',canMouseClick:canMouse,x:cx,y:cy});") +
+                      "var covered=!onScreen||!canMouse;" +
+                      "return JSON.stringify({status:'READY',canMouseClick:canMouse,onScreen:onScreen,covered:covered,covering:covered&&topEl?(topEl.tagName.toLowerCase()+' \"'+(topEl.innerText||'').replace(/\\s+/g,' ').trim().slice(0,40)+'\"'):'',x:cx,y:cy});") +
                 "})()";
 
             var sw = Stopwatch.StartNew();
@@ -866,6 +941,10 @@ namespace MCP_Browser.Browser
             // One target for the whole gesture, even if the press opens a new tab.
             CoreWebView2 core = _core;
 
+            string cursorAction = clickCount >= 2 ? "dblclick" : (button == "right" ? "right" : "click");
+            string cursorLabel = clickCount >= 2 ? "2x click" : (button == "right" ? "right click" : "click");
+            await AnimateAiCursorAsync(core, x, y, cursorAction, cursorLabel);
+
             var moved = new JObject { ["type"] = "mouseMoved", ["x"] = x, ["y"] = y };
             await core.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", moved.ToString(Formatting.None));
 
@@ -903,7 +982,7 @@ namespace MCP_Browser.Browser
         {
             string sel = JsonConvert.SerializeObject(selector);
             string prepJs =
-                "(function(){var el=document.querySelector(" + sel + ");if(!el)return 'NOTFOUND';" +
+                "(function(){var el=document.querySelector(" + sel + ");if(!el)return JSON.stringify({status:'NOTFOUND'});" +
                 "el.scrollIntoView({block:'center',inline:'center'});el.focus();" +
                 "if(" + (clear ? "true" : "false") + "){" +
                 "if(el.isContentEditable){var r=document.createRange();r.selectNodeContents(el);var s=window.getSelection();s.removeAllRanges();s.addRange(r);}" +
@@ -912,12 +991,25 @@ namespace MCP_Browser.Browser
                 "if(el.isContentEditable){var r=document.createRange();r.selectNodeContents(el);r.collapse(false);var s=window.getSelection();s.removeAllRanges();s.addRange(r);}" +
                 "else if(typeof el.setSelectionRange==='function'&&el.value){var n=el.value.length;try{el.setSelectionRange(n,n);}catch(e){}}" +
                 "}" +
-                "return 'OK';})()";
+                "var rc=el.getBoundingClientRect();" +
+                "return JSON.stringify({status:'OK',x:Math.round(rc.left+rc.width/2),y:Math.round(rc.top+rc.height/2),onScreen:rc.width>0&&rc.height>0});})()";
 
             CoreWebView2 core = _core;
-            string r = await core.ExecuteScriptAsync(prepJs);
-            if (r == "\"NOTFOUND\"")
+            string raw = await core.ExecuteScriptAsync(prepJs);
+            JObject prep;
+            try { prep = JObject.Parse(PageScripts.DecodeJsString(raw)); }
+            catch { throw new ArgumentException($"No element matched selector '{selector}'."); }
+            if (prep["status"]?.Value<string>() != "OK")
                 throw new ArgumentException($"No element matched selector '{selector}'.");
+
+            if (prep["onScreen"]?.Value<bool>() ?? false)
+            {
+                double x = prep["x"]?.Value<double>() ?? 0;
+                double y = prep["y"]?.Value<double>() ?? 0;
+                int typingMs = string.IsNullOrEmpty(text) ? 0 : text.Length * Core.McpConfig.AiCursorTypeDelayMs;
+                int idleMs = Math.Max(Core.McpConfig.AiCursorIdleTimeoutMs, typingMs + Core.McpConfig.AiCursorIdleTimeoutMs);
+                await AnimateAiCursorAsync(core, x, y, "type", "type", idleMs);
+            }
 
             if (clear)
             {
@@ -929,8 +1021,26 @@ namespace MCP_Browser.Browser
 
             if (!string.IsNullOrEmpty(text))
             {
-                var ins = new JObject { ["text"] = text };
-                await core.CallDevToolsProtocolMethodAsync("Input.insertText", ins.ToString(Formatting.None));
+                int typeDelayMs = Core.McpConfig.AiCursorTypeDelayMs;
+                if (Core.McpConfig.ShowAiCursor && typeDelayMs > 0)
+                {
+                    var enumerator = StringInfo.GetTextElementEnumerator(text);
+                    bool first = true;
+                    while (enumerator.MoveNext())
+                    {
+                        if (!first)
+                            await Task.Delay(typeDelayMs);
+                        first = false;
+                        string ch = enumerator.GetTextElement();
+                        var ins = new JObject { ["text"] = ch };
+                        await core.CallDevToolsProtocolMethodAsync("Input.insertText", ins.ToString(Formatting.None));
+                    }
+                }
+                else
+                {
+                    var ins = new JObject { ["text"] = text };
+                    await core.CallDevToolsProtocolMethodAsync("Input.insertText", ins.ToString(Formatting.None));
+                }
             }
 
             string changeJs = "(function(){var el=document.querySelector(" + sel + ");if(el)el.dispatchEvent(new Event('change',{bubbles:true}));})()";

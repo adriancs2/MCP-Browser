@@ -51,6 +51,10 @@ namespace MCP_Browser.Browser
         /// <summary>Last known address; survives the control being disposed.</summary>
         public string LastUrl = "";
 
+        /// <summary>Last known AI cursor viewport CSS coordinates, persisted across navigations.</summary>
+        public double? LastCursorX;
+        public double? LastCursorY;
+
         private readonly object _sync = new object();
         private readonly List<LogEntry> _logs = new List<LogEntry>();
 

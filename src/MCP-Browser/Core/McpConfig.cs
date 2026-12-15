@@ -46,6 +46,17 @@ namespace MCP_Browser.Core
         /// Default: %USERPROFILE%\Downloads\McpBrowser.
         /// </summary>
         public static string DownloadFolder { get; private set; }
+        /// <summary>
+        /// When true (default), renders a cute animated AI cursor on the page
+        /// whenever standard interaction tools (click, type, upload) run.
+        /// </summary>
+        public static bool ShowAiCursor { get; private set; } = true;
+        public static int AiCursorGlideMinMs { get; private set; } = 420;
+        public static int AiCursorGlideMaxMs { get; private set; } = 720;
+        public static int AiCursorTapMs { get; private set; } = 120;
+        public static int AiCursorTypeDelayMs { get; private set; } = 16;
+        public static int AiCursorIdleTimeoutMs { get; private set; } = 6500;
+
         public static bool DebugLogging { get; private set; }
 
         public static string ConfigFilePath { get; private set; }
@@ -64,6 +75,12 @@ namespace MCP_Browser.Core
   ""navigation_timeout_ms"": 30000,
   ""user_data_folder"": null,
   ""download_folder"": null,
+  ""show_ai_cursor"": true,
+  ""ai_cursor_glide_min_ms"": 420,
+  ""ai_cursor_glide_max_ms"": 720,
+  ""ai_cursor_tap_ms"": 120,
+  ""ai_cursor_type_delay_ms"": 16,
+  ""ai_cursor_idle_timeout_ms"": 6500,
   ""debug_logging"": false
 }";
 
@@ -98,6 +115,12 @@ namespace MCP_Browser.Core
                 NavigationTimeoutMs = Int(config, "navigation_timeout_ms", NavigationTimeoutMs);
                 UserDataFolder = Str(config, "user_data_folder", null);
                 DownloadFolder = Str(config, "download_folder", null);
+                ShowAiCursor = Bool(config, "show_ai_cursor", ShowAiCursor);
+                AiCursorGlideMinMs = Clamp(Int(config, "ai_cursor_glide_min_ms", AiCursorGlideMinMs), 0, 5000);
+                AiCursorGlideMaxMs = Clamp(Int(config, "ai_cursor_glide_max_ms", AiCursorGlideMaxMs), AiCursorGlideMinMs, 5000);
+                AiCursorTapMs = Clamp(Int(config, "ai_cursor_tap_ms", AiCursorTapMs), 0, 2000);
+                AiCursorTypeDelayMs = Clamp(Int(config, "ai_cursor_type_delay_ms", AiCursorTypeDelayMs), 0, 1000);
+                AiCursorIdleTimeoutMs = Clamp(Int(config, "ai_cursor_idle_timeout_ms", AiCursorIdleTimeoutMs), 500, 60000);
                 DebugLogging = Bool(config, "debug_logging", false);
             }
 

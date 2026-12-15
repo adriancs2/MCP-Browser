@@ -84,6 +84,7 @@
     <Compile Include="Browser\NativeMethods.cs" />
     <Compile Include="Browser\PageScripts.cs" />
     <Compile Include="Browser\AgentScripts.cs" />
+    <Compile Include="Browser\CursorOverlay.cs" />
     <Compile Include="Browser\BrowserHost.Agent.cs">
       <DependentUpon>BrowserHost.cs</DependentUpon>
     </Compile>

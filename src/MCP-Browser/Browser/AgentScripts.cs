@@ -85,10 +85,11 @@ namespace MCP_Browser.Browser
             "(function(){" + CommonJs +
             "var o=window.__mcpObs;if(o&&o.mo){try{o.mo.disconnect();}catch(x){}}" +
             "o=window.__mcpObs={nodes:[],url:location.href,title:document.title,w:innerWidth,h:innerHeight,last:Date.now(),res:performance.getEntriesByType('resource').length,before:[]};" +
-            "o.mo=new MutationObserver(function(ms){o.last=Date.now();for(var i=0;i<ms.length&&o.nodes.length<500;i++){var m=ms[i];" +
-            "if(m.type==='childList'){for(var j=0;j<m.addedNodes.length;j++){var n=m.addedNodes[j];if(n.nodeType===1)o.nodes.push(n);else if(n.parentElement)o.nodes.push(n.parentElement);}}" +
-            "else if(m.type==='characterData'){if(m.target.parentElement)o.nodes.push(m.target.parentElement);}" +
-            "else o.nodes.push(m.target);}});" +
+            "o.mo=new MutationObserver(function(ms){var any=false;for(var i=0;i<ms.length&&o.nodes.length<500;i++){var m=ms[i];" +
+            "var mt=m.target;if(mt&&mt.nodeType===1&&(mt.id==='" + CursorOverlay.RootId + "'||(mt.closest&&mt.closest('#" + CursorOverlay.RootId + "'))))continue;" +
+            "if(m.type==='childList'){for(var j=0;j<m.addedNodes.length;j++){var n=m.addedNodes[j];if(n&&n.nodeType===1&&n.id==='" + CursorOverlay.RootId + "')continue;any=true;if(n.nodeType===1)o.nodes.push(n);else if(n.parentElement)o.nodes.push(n.parentElement);}}" +
+            "else if(m.type==='characterData'){any=true;if(m.target.parentElement)o.nodes.push(m.target.parentElement);}" +
+            "else{any=true;o.nodes.push(m.target);}}if(any)o.last=Date.now();});" +
             "o.mo.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true," +
             "attributeFilter:['open','hidden','aria-hidden','class','style','aria-invalid','aria-expanded']});" +
             "document.querySelectorAll('" + DialogSel + "," + NoticeSel + "').forEach(function(e){if(vis(e))o.before.push({e:e,t:norm(e.innerText)});});" +
