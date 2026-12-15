@@ -54,8 +54,8 @@ namespace MCP_Browser.Core
         public static int AiCursorGlideMinMs { get; private set; } = 420;
         public static int AiCursorGlideMaxMs { get; private set; } = 720;
         public static int AiCursorTapMs { get; private set; } = 120;
-        public static int AiCursorTypeDelayMs { get; private set; } = 16;
-        public static int AiCursorIdleTimeoutMs { get; private set; } = 7000;
+        public static int AiCursorTypeDelayMs { get; private set; } = 5;
+        public static int AiCursorIdleTimeoutMs { get; private set; } = 9000;
 
         public static bool DebugLogging { get; private set; }
 
@@ -79,8 +79,8 @@ namespace MCP_Browser.Core
   ""ai_cursor_glide_min_ms"": 420,
   ""ai_cursor_glide_max_ms"": 720,
   ""ai_cursor_tap_ms"": 120,
-  ""ai_cursor_type_delay_ms"": 16,
-  ""ai_cursor_idle_timeout_ms"": 7000,
+  ""ai_cursor_type_delay_ms"": 5,
+  ""ai_cursor_idle_timeout_ms"": 9000,
   ""debug_logging"": false
 }";
 

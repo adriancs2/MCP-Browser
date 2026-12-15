@@ -34,7 +34,7 @@ namespace MCP_Browser.Browser
             int glideMinMs = 420,
             int glideMaxMs = 720,
             int tapMs = 120,
-            int idleMs = 7000)
+            int idleMs = 9000)
         {
             var inv = CultureInfo.InvariantCulture;
             string fx = fromX.HasValue ? fromX.Value.ToString("0.##", inv) : "null";

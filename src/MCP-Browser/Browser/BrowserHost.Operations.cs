@@ -1006,7 +1006,7 @@ namespace MCP_Browser.Browser
             {
                 double x = prep["x"]?.Value<double>() ?? 0;
                 double y = prep["y"]?.Value<double>() ?? 0;
-                int typingMs = string.IsNullOrEmpty(text) ? 0 : text.Length * Core.McpConfig.AiCursorTypeDelayMs;
+                int typingMs = (string.IsNullOrEmpty(text) || text.Length > 150) ? 0 : text.Length * Core.McpConfig.AiCursorTypeDelayMs;
                 int idleMs = Math.Max(Core.McpConfig.AiCursorIdleTimeoutMs, typingMs + Core.McpConfig.AiCursorIdleTimeoutMs);
                 await AnimateAiCursorAsync(core, x, y, "type", "type", idleMs);
             }
@@ -1022,7 +1022,7 @@ namespace MCP_Browser.Browser
             if (!string.IsNullOrEmpty(text))
             {
                 int typeDelayMs = Core.McpConfig.AiCursorTypeDelayMs;
-                if (Core.McpConfig.ShowAiCursor && typeDelayMs > 0)
+                if (Core.McpConfig.ShowAiCursor && typeDelayMs > 0 && text.Length <= 150)
                 {
                     var enumerator = StringInfo.GetTextElementEnumerator(text);
                     bool first = true;
